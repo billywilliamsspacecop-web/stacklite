@@ -280,3 +280,5 @@ button.tile:hover { border-color: var(--peach); }
 .sheet-tabs button { flex: 1; background: none; border: 0; padding: 8px; color: var(--muted); border-bottom: 2px solid transparent; }
 .sheet-tabs button.on { color: var(--text); border-bottom-color: var(--accent); }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+
+.menu .drop hr { border: 0; border-top: 1px solid var(--line2); margin: 4px 0; }

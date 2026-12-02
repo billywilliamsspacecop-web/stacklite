@@ -55,6 +55,9 @@
       <button data-act="add-hex">Hexagon</button>
       <button data-act="add-star">Star</button>
       <button data-act="add-heart">Heart</button>
+      <hr>
+      <button data-act="add-text">Text <kbd>T</kbd></button>
+      <button data-act="add-text-here">Text on the selected object <kbd>⇧ T</kbd></button>
     </div></div>
     <div class="menu" data-menu="help"><button>Help</button><div class="drop">
       <button data-act="about">Shortcuts and about</button>
@@ -76,6 +79,7 @@
     <button data-tool="measure" title="Measure (M)"><svg viewBox="0 0 24 24"><path d="M3 17L17 3l4 4L7 21z"/><path d="M7 13l2 2M10 10l2 2M13 7l2 2"/></svg></button>
     <div class="sep"></div>
     <button data-act="open" title="Import image or SVG (Ctrl O)"><svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 19h16"/></svg></button>
+    <button data-act="add-text" title="Add text (T)"><svg viewBox="0 0 24 24"><path d="M5 5h14M12 5v14M9 19h6"/></svg></button>
     <button data-act="add-menu" title="Add a shape"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
     <button data-act="frame-sel" title="Frame (F)"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></button>
   </nav>
@@ -126,6 +130,7 @@
 
 <div id="toast" hidden></div>
 <input type="file" id="file-in" hidden accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/svg+xml,.svg,.json">
+<input type="file" id="font-in" hidden accept=".ttf,.otf,.woff,font/ttf,font/otf,font/woff">
 <input type="file" id="palette-in" hidden accept=".txt,.json,.gpl,.hex,.csv,text/plain,application/json">
 
 <section class="page" id="page-title">
@@ -196,6 +201,7 @@
         <kbd>X / Del</kbd><span>Delete the selected layer or object</span>
         <kbd>Ctrl D</kbd><span>Duplicate</span>
         <kbd>C</kbd><span>Centre the object on the plate</span>
+        <kbd>T · ⇧ T</kbd><span>Add text · add text on the selected object</span>
         <kbd>Ctrl Z / Ctrl ⇧ Z</kbd><span>Undo / redo</span>
         <kbd>7 · 1 · 3 · 0</kbd><span>Top, front, right, angled view</span>
         <kbd>5</kbd><span>Perspective / orthographic</span>

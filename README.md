@@ -9,6 +9,7 @@ Open `index.html` from any static web server (for example `python3 -m http.serve
 - **Import:** raster logos are split into colours in Lab space (auto or 2–16 colours, your own palette, or Bambu PLA colours), the plain background is dropped, and every colour is traced to smooth outlines. SVGs are read as vector shapes, grouped by fill and stroke colour.
 - **Edit:** viewport with orbit, pan and zoom; select, move, rotate, scale and a measuring tape; an outliner of objects and layers; properties for each object, layer, colour split and print.
 - **Layers:** height, lift, grow or shrink, outline-only rings, square, chamfered or rounded top edges, reorder, merge, duplicate and add an outline layer. Upper colours cut through lower ones, so every spot of the print is one colour.
+- **Text:** type words (several lines are fine) as a colour layer from real font outlines: six built-in OFL fonts or your own TTF, OTF or WOFF, with letter height, spacing, line spacing, alignment, arc and offset. Add text as a new name plate (T) or on top of the selected logo (Shift T), where it runs from the base up past the top so it prints as an inlay.
 - **Base plate:** follow the outline, rectangle, rounded rectangle, circle or hexagon, with margin, thickness, colour and an optional keychain loop.
 - **Plates:** Bambu A1 250 mm work area (default), A1 full 256 mm bed, A1 mini, X1/P1, a 300 mm large plate, or custom. All sizes are millimetres; heights snap to the print layer.
 - **Export:** Bambu Studio 3MF (one part per colour, slots and A1 settings set, prime tower placed clear of the print), STL as one piece or one per colour, an SVG of the layers, or everything in a zip. Projects save as `.stacklite.json` and autosave in the browser.
@@ -17,10 +18,11 @@ Open `index.html` from any static web server (for example `python3 -m http.serve
 
 - `index.html`, `app.css` — the page and its look.
 - `js/main.js` — app shell, menus, outliner, properties, undo, import and export flows.
+- `js/text.js` — text layout and font loading (opentype.js, loaded on first use).
 - `js/trace.js` — colour split and outline tracing; SVG reading.
 - `js/model.js` — the project model and the layer solver (knockout, base plate, height snapping).
 - `js/geometry.js`, `js/viewport.js` — meshes and the 3D view.
 - `js/exporters.js`, `js/bambu_a1.js` — 3MF, STL and SVG writers and the A1 printer config.
-- `vendor/` — Three.js r170 (MIT), Clipper 6.4.2 (Boost), fflate 0.8.2 (MIT).
+- `vendor/` — Three.js r170 (MIT), Clipper 6.4.2 (Boost), fflate 0.8.2 (MIT), opentype.js 1.3.4 (MIT), and fonts under the SIL Open Font License in `vendor/fonts/` (Archivo Black, Fredoka, Big Shoulders Display, Bebas Neue, Roboto Slab, Pacifico).
 
 The app name lives in one place: `APP_NAME` in `js/model.js`.

@@ -3,10 +3,11 @@
 import * as P from "./clip.js";
 import { APP_NAME, PLATES, newProject, newObject, newLayer, newId, applyStackStyle, solveObject, partStats, worldBounds,
   slotsFor, serialize, deserialize, touch, snapper } from "./model.js";
-import { FILAMENTS, nearestFilament, parsePalette, hexDelta } from "./colors.js";
+import { FILAMENTS, nearestFilament, parsePalette, hexDelta, luminance } from "./colors.js";
 import { fileToImage, imageToLayers, svgToLayers } from "./trace.js";
 import { Viewport } from "./viewport.js";
 import { exportAs, insideClaude } from "./exporters.js";
+import { FONTS, defaultText, loadFont, layoutText, readFontFile } from "./text.js";
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -280,7 +281,7 @@ function layerProps(o, l) {
   const part = solveObject(o, project.print).parts.find((p) => p.layerId === l.id);
   const st = part ? partStats(part, project.print) : null;
   const f = nearestFilament(l.color);
-  return sect("LAYER", row("Name", `<input class="txt" data-bind="layer.name" value="${esc(l.name)}">`) +
+  return (l.text ? textProps(o, l) : "") + sect("LAYER", row("Name", `<input class="txt" data-bind="layer.name" value="${esc(l.name)}">`) +
       row("Colour", colourCtl("layer.color", l.color)) + swatches("layer.color") +
       `<div class="btns"><button class="btn" data-act="snap-layer" title="Use the closest Bambu PLA Basic colour">Snap to ${esc(f.name)}</button></div>` +
       row("", chk("layer.visible", l.visible, "Visible and printed"))) +
@@ -300,6 +301,27 @@ function layerProps(o, l) {
       <button class="btn" data-act="layer-outline" title="Add a new ring layer around this one">Add outline layer</button>
       <button class="btn danger" data-act="layer-del">Delete</button></div>`) +
     layerList(o);
+}
+
+function textProps(o, l) {
+  const t = l.text;
+  const custom = Object.entries(project.fonts || {});
+  const known = FONTS.some((f) => f.id === t.font) || custom.some(([id]) => id === t.font);
+  const fontOpts = FONTS.map((f) => `<option value="${f.id}" ${t.font === f.id ? "selected" : ""}>${esc(f.label)}</option>`).join("") +
+    custom.map(([id, f]) => `<option value="${esc(id)}" ${t.font === id ? "selected" : ""}>${esc(f.name)}</option>`).join("") +
+    (known ? "" : `<option value="${esc(t.font)}" selected>Loaded font (this session)</option>`) +
+    `<option value="__load">Load a font file…</option>`;
+  const printed = t.size * o.scale;
+  return sect("TEXT", `<textarea class="txt" id="text-str" data-bind="text.str" rows="2" spellcheck="false" style="width:100%;resize:vertical;margin-bottom:6px">${esc(t.str)}</textarea>` +
+    row("Font", `<select data-bind="text.font">${fontOpts}</select>`) +
+    row("Letter height", num("text.size", t.size, { step: 0.5, min: 1 }), "Height of a capital letter") +
+    row("Spacing", num("text.spacing", t.spacing, { step: 0.2 }), "Extra space between letters") +
+    row("Line spacing", num("text.lineSpacing", t.lineSpacing, { step: 0.1, min: 0.6, unit: "×" }), "Distance between lines, as a multiple of the letter height") +
+    row("Align", seg("text.align", t.align, [["left", "Left"], ["center", "Centre"], ["right", "Right"]])) +
+    row("Arc", num("text.arc", t.arc, { step: 15, min: -330, max: 330, unit: "°" }), "Bend the text round a circle: + curves over the top, − curves under") +
+    row("Offset X", num("text.x", t.x || 0, { step: 1 })) + row("Offset Y", num("text.y", t.y || 0, { step: 1 })) +
+    (Math.abs(o.scale - 1) > 0.005 ? `<p class="note">This object is scaled to ${r2(o.scale * 100)}%, so capitals print ${r2(printed)} mm tall.</p>` : "") +
+    (printed < 4 ? `<p class="note warn">Letters under 4 mm tall get hard to read with a ${project.print.nozzle} mm nozzle. Try a bolder font or Grow +0.2.</p>` : ""));
 }
 
 function colorProps(o) {
@@ -366,7 +388,7 @@ function printProps() {
 // live binding for inputs in the properties panel
 function resolveBind(bind) {
   const [head, ...rest] = bind.split(".");
-  let target = { obj: curObj(), layer: curLayer(), plate: project.plate, print: project.print, size: curObj(), imp: curObj() }[head];
+  let target = { obj: curObj(), layer: curLayer(), plate: project.plate, print: project.print, size: curObj(), imp: curObj(), text: curLayer()?.text }[head];
   if (!target) return null;
   const key = rest.pop();
   for (const k of rest) target = target[k];
@@ -382,6 +404,13 @@ function applyValue(el, live) {
   else if (el.type === "color") v = el.value.toUpperCase();
   else v = el.value;
   if (head === "print" && (key === "layer" || key === "first" || key === "nozzle")) v = parseFloat(v);
+  if (head === "text") {
+    if (key === "font" && v === "__load") { el.value = target.font; pickFile("#font-in"); return; }
+    if (key === "size" && v < 0.5) return;
+    target[key] = v;
+    rebuildText(curObj(), curLayer(), live ? null : "Text changed", el.tagName === "SELECT");
+    return;
+  }
   if (head === "size") {
     const o = target, b = solveObject(o, project.print).bounds; if (!b || v <= 0) return;
     o.scale = Math.max(0.01, v / (key === "w" ? b.w : b.h));
@@ -390,6 +419,7 @@ function applyValue(el, live) {
   else if (head === "plate" && key === "preset") { applyPlatePreset(v); view.setPlate(project.plate); }
   else {
     target[key] = v;
+    if (head === "obj" && key === "name") target.autoName = false;
     if (head === "plate") view.setPlate(project.plate);
     if (head === "obj" && (key === "x" || key === "y" || key === "rot")) view.updateObjectTransform(target);
   }
@@ -435,6 +465,7 @@ $("#props").addEventListener("click", (e) => {
     const k = b.dataset.seg, v = b.dataset.val, o = curObj();
     if (k === "stack" && o) { applyStackStyle(o, v); commit(`Heights: ${v}`); }
     else if (k === "imp.palMode") { importOpts().palMode = v; }
+    else if (k.startsWith("text.")) { const r = resolveBind(k); if (r) { r.target[r.key] = v; rebuildText(o, curLayer(), "Text aligned", true); } return; }
     else { const r = resolveBind(k); if (r) { r.target[r.key] = v; commit(); } }
     refresh({ props: true }); return;
   }
@@ -492,6 +523,8 @@ const ACTIONS = {
   "add-hex"() { addShape("Hexagon", [P.polyPath(6, 20, 0)]); },
   "add-star"() { addShape("Star", [P.polyPath(5, 22, Math.PI / 2, 9)]); },
   "add-heart"() { addShape("Heart", [P.heartPath(40)]); },
+  "add-text"() { addText(false); },
+  "add-text-here"() { if (!curObj()) { toast("Select an object first, then add text on it"); return; } addText(true); },
   // layer tools
   "layer-up"() { moveLayer(1); }, "layer-down"() { moveLayer(-1); },
   "layer-merge"() {
@@ -503,7 +536,7 @@ const ACTIONS = {
   },
   "layer-dup"() {
     const o = curObj(), l = curLayer(); if (!o || !l) return;
-    const c = newLayer({ ...l, id: undefined, name: l.name + " copy", paths: l.paths.map((p) => p.slice()) }); c.id = newId("l");
+    const c = newLayer({ ...l, id: undefined, name: l.name + " copy", paths: l.paths.map((p) => p.slice()), text: l.text ? { ...l.text } : undefined }); c.id = newId("l");
     o.layers.splice(o.layers.indexOf(l) + 1, 0, c); sel.layerId = c.id; commit("Layer duplicated"); refresh({ props: true });
   },
   "layer-outline"() {
@@ -574,6 +607,79 @@ function addShape(name, paths) {
   project.objects.push(o); sel = { objId: o.id, layerId: null }; ptab = "object"; expanded.add(o.id);
   commit(`Added ${name.toLowerCase()}`); refresh({ props: true });
 }
+async function textPaths(t) {
+  const font = await loadFont(t.font, project);
+  return P.transform(layoutText(font, t), (x, y) => [x + (+t.x || 0), y + (+t.y || 0)]);
+}
+async function rebuildText(o, l, commitMsg, rerender = false) {
+  if (!o || !l || !l.text) return;
+  const seq = (l._tseq = (l._tseq || 0) + 1);
+  let paths;
+  try { paths = await textPaths(l.text); }
+  catch (err) { console.error(err); toast("Couldn't set the text: " + (err.message || err), 4500); return; }
+  if (seq !== l._tseq) return;
+  l.paths = paths; touch(l);
+  if (o.autoName) {
+    const nm = String(l.text.str || "").split("\n").find((x) => x.trim())?.trim().slice(0, 28) || "Text";
+    if (project.name === "Untitled" || project.name === o.name) project.name = nm;
+    o.name = nm;
+  }
+  if (commitMsg) { commit(commitMsg); refresh({ props: rerender }); }
+  else { view.sync(project, sel); outliner(); hud(); checkPlate(); stats(); }
+}
+async function addText(onObj) {
+  const target = onObj ? curObj() : null;
+  const t = defaultText();
+  let paths;
+  try { busy("Loading the font…"); paths = await textPaths(t); }
+  catch (err) { console.error(err); toast("Couldn't add text: " + (err.message || err), 4500); return; }
+  finally { busy(null); }
+  if (!target) {
+    const o = newObject("Text", [{ name: "Text", color: "#FFFFFF", paths }], project.plate);
+    const l = o.layers[0];
+    l.text = t; l.h = 1.2; o.autoName = true;
+    Object.assign(o.base, { on: true, shape: "rounded", margin: 4, radius: 3, height: 1.6, color: "#1A1A1A" });
+    o.stackStyle = "";
+    placeNew(o);
+    project.objects.push(o); sel = { objId: o.id, layerId: l.id }; ptab = "layer"; expanded.add(o.id);
+    commit("Added text");
+  } else {
+    const o = target, solved = solveObject(o, project.print), b = solved.bounds;
+    if (b) {
+      // fit the words inside the logo and put them in the middle of it
+      const w = P.bounds(paths)?.w || 1;
+      const fit = (b.w * 0.7) / w;
+      if (fit < 1) { t.size = Math.max(2, Math.round(t.size * fit * 2) / 2); paths = await textPaths(t); }
+      t.x = r2(((b.x0 + b.x1) / 2) * (o.mirror ? -1 : 1)); t.y = r2((b.y0 + b.y1) / 2);
+      paths = await textPaths(t);
+    }
+    let top = 0, big = null;
+    for (const part of solved.parts) if (part.kind === "layer") top = Math.max(top, part.z0 + part.h - solved.baseTop);
+    for (const l of o.layers) if (!big || P.area(l.paths) > P.area(big.paths)) big = l;
+    const color = big && luminance(big.color) > 0.35 ? "#1A1A1A" : "#FFFFFF";
+    // the letters run from the base up past the top, so every spot keeps one colour and nothing floats
+    const l = newLayer({ name: "Text", color, paths, z: 0, h: r2(Math.max(0.6, top) + 0.6), text: t });
+    o.layers.push(l); sel = { objId: o.id, layerId: l.id }; ptab = "layer"; expanded.add(o.id);
+    commit(`Added text on ${o.name}`);
+  }
+  showPage(null);
+  refresh({ props: true });
+  view.frameSelection();
+  setTimeout(() => { const ta = $("#text-str"); if (ta && !matchMedia("(pointer: coarse)").matches) { ta.focus(); ta.select(); } }, 0);
+}
+$("#font-in").addEventListener("change", async (e) => {
+  const f = e.target.files[0]; if (!f) return;
+  const l = curLayer(); if (!l?.text) return;
+  try {
+    busy("Reading the font…");
+    const font = await readFontFile(f);
+    if (font.data && font.data.length < 1_600_000) { project.fonts ||= {}; project.fonts[font.id] = { name: font.name, data: font.data }; }
+    else toast("That font is too big to save in the project; it works until you reload", 4500);
+    l.text.font = font.id;
+    await rebuildText(curObj(), l, `Font: ${font.name}`, true);
+  } catch (err) { toast("Couldn't use that font: " + (err.message || err), 5000); }
+  finally { busy(null); }
+});
 function placeNew(o) {
   const n = project.objects.length;
   o.x = project.plate.w / 2 + (n % 3) * 12 * (n ? 1 : 0);
@@ -743,6 +849,7 @@ window.addEventListener("keydown", (e) => {
   const toolKeys = { w: "select", q: "select", g: "move", r: "rotate", s: "scale", m: "measure" };
   if (toolKeys[k]) return setTool(toolKeys[k]);
   if (k === "x" || k === "delete" || k === "backspace") return go("delete");
+  if (k === "t") return go(e.shiftKey ? "add-text-here" : "add-text");
   if (k === "c") return go("center");
   if (k === "f") return go("frame-sel");
   if (k === "home") return go("frame-all");
