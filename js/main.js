@@ -1,0 +1,803 @@
+// StackLite app shell: pages, menus, tools, outliner, properties, undo,
+// autosave and the import / export flows. The name lives in APP_NAME only.
+import * as P from "./clip.js";
+import { APP_NAME, PLATES, newProject, newObject, newLayer, newId, applyStackStyle, solveObject, partStats, worldBounds,
+  slotsFor, serialize, deserialize, touch, snapper } from "./model.js";
+import { FILAMENTS, nearestFilament, parsePalette, hexDelta } from "./colors.js";
+import { fileToImage, imageToLayers, svgToLayers } from "./trace.js";
+import { Viewport } from "./viewport.js";
+import { exportAs, insideClaude } from "./exporters.js";
+
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const r2 = (v) => Math.round(v * 100) / 100;
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } },
+  del(k) { try { localStorage.removeItem(k); } catch {} },
+};
+
+// ---------------- name ----------------
+document.title = APP_NAME;
+$$("[data-appname]").forEach((e) => (e.textContent = APP_NAME));
+{
+  const half = Math.ceil(APP_NAME.length / 2);
+  const cut = /[a-z][A-Z]/.exec(APP_NAME); // StackLite -> Stack | Lite
+  const a = cut ? APP_NAME.slice(0, cut.index + 1) : APP_NAME.slice(0, half);
+  const b = cut ? APP_NAME.slice(cut.index + 1) : APP_NAME.slice(half);
+  $$("[data-apptitle]").forEach((e) => (e.innerHTML = `${esc(a)}<span>${esc(b)}</span>`));
+  $$("[data-typo-a]").forEach((e) => (e.textContent = a.toUpperCase()));
+  $$("[data-typo-b]").forEach((e) => (e.textContent = b.toUpperCase()));
+  const words = [APP_NAME.toUpperCase(), "250 × 250 MM", "LAYER 0.12", "BAMBU A1", "Z UP", "4+ COLOURS", "KNOCKOUT", "BASE 1.6", "NOZZLE 0.4", "3MF", "PLA"];
+  const lines = Array.from({ length: 60 }, (_, i) => Array.from({ length: 14 }, (_, j) => words[(i * 3 + j) % words.length]).join("   ·   "));
+  $$("[data-typo-lines]").forEach((e) => (e.textContent = lines.join("\n")));
+}
+
+// ---------------- settings ----------------
+const DEFAULTS = { plate: "a1", importWidth: 100, colors: "auto", style: "stepped", autosave: true, base: true };
+let settings = { ...DEFAULTS, ...store.get("stacklite.settings", {}) };
+const saveSettings = () => store.set("stacklite.settings", settings);
+
+// ---------------- state ----------------
+let project = newProject();
+applyPlatePreset(settings.plate);
+let sel = { objId: null, layerId: null };
+let ptab = "object";
+let tool = "select";
+let expanded = new Set();
+const undoStack = [], redoStack = [];
+const curObj = () => project.objects.find((o) => o.id === sel.objId) || null;
+const curLayer = () => { const o = curObj(); return o ? o.layers.find((l) => l.id === sel.layerId) || null : null; };
+
+function applyPlatePreset(key) {
+  const p = PLATES[key] || PLATES.a1;
+  project.plate.preset = key;
+  if (key !== "custom") Object.assign(project.plate, { w: p.w, d: p.d, h: p.h });
+}
+
+// ---------------- viewport ----------------
+const view = new Viewport($("#view"), {
+  onPick(hit) {
+    if (!hit) { sel = { objId: null, layerId: null }; }
+    else {
+      sel = { objId: hit.objId, layerId: hit.layerId || null };
+      expanded.add(hit.objId);
+      if (hit.layerId) ptab = "layer"; else if (ptab === "layer") ptab = "object";
+    }
+    refresh({ props: true });
+  },
+  onTransforming(o) { liveTransformFields(o); hud(); },
+  onTransformed() { commit(); checkPlate(); },
+  onMeasure(m) {
+    const el = $("#measure-label");
+    if (!m) { el.hidden = true; return; }
+    if (m.first) { status("Measure: click the second point"); el.hidden = true; return; }
+    el.hidden = false;
+    el.textContent = `${r2(m.d)} mm`;
+    status(`Distance ${r2(m.d)} mm · ΔX ${r2(m.dx)} · ΔY ${r2(m.dy)} · ΔZ ${r2(m.dz)} mm`);
+  },
+  onRender() {
+    const p = view.measureLabelPos(); const el = $("#measure-label");
+    if (p && !el.hidden) { el.style.left = p.x + "px"; el.style.top = p.y + "px"; }
+  },
+  onView() {},
+});
+view.setPlate(project.plate);
+view.frame();
+
+// ---------------- history and saving ----------------
+let saveTimer = null;
+function snapshot() { return serialize(project); }
+function commit(label) {
+  undoStack.push(snapshot());
+  if (undoStack.length > 60) undoStack.shift();
+  redoStack.length = 0;
+  scheduleSave();
+  if (label) status(label);
+}
+function restore(str) {
+  const keep = sel;
+  project = deserialize(str);
+  if (!curObj()) sel = { objId: null, layerId: null };
+  else sel = keep;
+  view.setPlate(project.plate);
+  refresh({ props: true });
+}
+function undo() {
+  if (undoStack.length < 2) return toast("Nothing to undo");
+  redoStack.push(undoStack.pop());
+  restore(undoStack[undoStack.length - 1]);
+  scheduleSave(); status("Undo");
+}
+function redo() {
+  if (!redoStack.length) return toast("Nothing to redo");
+  const s = redoStack.pop(); undoStack.push(s); restore(s); scheduleSave(); status("Redo");
+}
+function scheduleSave() {
+  if (!settings.autosave) return;
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    if (!project.objects.length) return;
+    const s = undoStack[undoStack.length - 1] || snapshot();
+    if (s.length > 4_500_000 || !store.set("stacklite.autosave", { at: Date.now(), name: project.name, data: s })) {
+      status("Autosave skipped: this project is too big for browser storage. Use File › Save project.");
+    }
+  }, 900);
+}
+
+// ---------------- refresh ----------------
+function refresh({ props = false } = {}) {
+  view.sync(project, sel);
+  outliner();
+  if (props) renderProps();
+  hud();
+  checkPlate();
+  stats();
+  $$("#tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === (ptab === "layer" ? "object" : ptab)));
+  $$("#ptabs button").forEach((b) => b.classList.toggle("on", b.dataset.ptab === ptab));
+}
+function hud() {
+  const pl = project.plate;
+  const preset = PLATES[pl.preset];
+  let s = `<b>${esc(preset && pl.preset !== "custom" ? preset.label : "Custom plate")}</b><br>${pl.w} × ${pl.d} mm · Z ${pl.h} mm`;
+  const o = curObj();
+  if (o) {
+    const wb = worldBounds(o, solveObject(o, project.print));
+    if (wb) s += `<br><b>${esc(o.name)}</b> ${r2(wb.x1 - wb.x0)} × ${r2(wb.y1 - wb.y0)} × ${r2(wb.z1)} mm`;
+    const l = curLayer();
+    if (l) s += `<br>Layer <b>${esc(l.name)}</b>`;
+  }
+  $("#hud-tl").innerHTML = s;
+}
+let plateBad = false;
+function checkPlate() {
+  const { w, d, h } = project.plate;
+  const bad = [];
+  for (const o of project.objects) {
+    if (!o.visible) continue;
+    const wb = worldBounds(o, solveObject(o, project.print));
+    if (!wb) continue;
+    if (wb.x0 < -0.01 || wb.y0 < -0.01 || wb.x1 > w + 0.01 || wb.y1 > d + 0.01 || wb.z1 > h) bad.push(o.name);
+  }
+  plateBad = bad.length > 0;
+  view.setPlateWarning(plateBad);
+  if (plateBad) status(`Off the plate: ${bad.join(", ")}. Move or scale it inside the ${w} × ${d} mm area.`, "bad");
+}
+function stats() {
+  const { slots } = slotsFor(project);
+  let g = 0;
+  for (const o of project.objects) if (o.visible) for (const p of solveObject(o, project.print).parts) g += partStats(p, project.print).grams * o.scale * o.scale;
+  $("#status-stats").innerHTML = project.objects.length ? `<b>${slots.length}</b> colour${slots.length === 1 ? "" : "s"} · ≈<b>${g.toFixed(1)}</b> g` : "";
+}
+function status(msg, cls) { const el = $("#status-msg"); el.textContent = msg; el.className = "msg " + (cls || ""); }
+let toastTimer;
+function toast(msg, ms = 2600) { const t = $("#toast"); t.textContent = msg; t.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.hidden = true), ms); }
+function busy(msg) { $("#busy").hidden = !msg; if (msg) $("#busy-msg").textContent = msg; }
+
+// ---------------- outliner ----------------
+function outliner() {
+  const el = $("#outliner");
+  if (!project.objects.length) { el.innerHTML = `<div class="ol-empty">Nothing on the plate yet.<br>Import a logo (Ctrl O), drop a file here, or add a shape.</div>`; return; }
+  const rows = [];
+  for (const o of project.objects) {
+    const open = expanded.has(o.id);
+    const isSel = sel.objId === o.id && !sel.layerId;
+    rows.push(`<div class="ol-row obj${isSel ? " sel" : ""}" data-obj="${o.id}"><span class="tw" data-act="twisty">${open ? "▾" : "▸"}</span><span class="nm">${esc(o.name)}</span><span class="meta">${o.layers.length}</span><button class="eye${o.visible ? "" : " off"}" data-act="eye" title="Show or hide">◉</button></div>`);
+    if (!open) continue;
+    const solved = solveObject(o, project.print);
+    for (let i = o.layers.length - 1; i >= 0; i--) {
+      const l = o.layers[i];
+      const part = solved.parts.find((p) => p.layerId === l.id);
+      const meta = part ? `${r2(part.z0)}–${r2(part.z0 + part.h)}` : l.visible ? "hidden" : "off";
+      rows.push(`<div class="ol-row layer${sel.layerId === l.id ? " sel" : ""}" data-obj="${o.id}" data-layer="${l.id}"><span class="sw" style="background:${esc(l.color)}"></span><span class="nm">${esc(l.name)}</span><span class="meta">${meta}</span><button class="eye${l.visible ? "" : " off"}" data-act="eye" title="Show or hide">◉</button></div>`);
+    }
+    if (o.base.on) rows.push(`<div class="ol-row layer" data-obj="${o.id}" data-base="1"><span class="sw" style="background:${esc(o.base.color)}"></span><span class="nm">Base · ${esc(o.base.shape)}</span><span class="meta">0–${r2(snapper(project.print)(o.base.height))}</span><span class="eye"></span></div>`);
+  }
+  el.innerHTML = rows.join("");
+}
+$("#outliner").addEventListener("click", (e) => {
+  const row = e.target.closest(".ol-row"); if (!row) return;
+  const o = project.objects.find((x) => x.id === row.dataset.obj); if (!o) return;
+  const act = e.target.closest("[data-act]")?.dataset.act;
+  if (act === "twisty") { expanded.has(o.id) ? expanded.delete(o.id) : expanded.add(o.id); outliner(); return; }
+  if (act === "eye") {
+    const l = row.dataset.layer && o.layers.find((x) => x.id === row.dataset.layer);
+    if (l) l.visible = !l.visible; else o.visible = !o.visible;
+    commit(); refresh({ props: true }); return;
+  }
+  sel = { objId: o.id, layerId: row.dataset.layer || null };
+  if (row.dataset.layer) ptab = "layer"; else ptab = ptab === "layer" ? "object" : ptab;
+  if (row.dataset.base) { ptab = "object"; setTimeout(() => $("#sect-base")?.scrollIntoView({ block: "start" }), 0); }
+  expanded.add(o.id);
+  refresh({ props: true });
+  mobileSheet("props");
+});
+
+// ---------------- properties ----------------
+const num = (bind, v, { step = 0.1, min = "", max = "", unit = "mm" } = {}) =>
+  `<input class="num" type="number" inputmode="decimal" data-bind="${bind}" value="${esc(v)}" step="${step}" min="${min}" max="${max}">${unit ? `<span class="unit">${unit}</span>` : ""}`;
+const row = (label, ctl, title = "") => `<div class="row"${title ? ` title="${esc(title)}"` : ""}><label>${label}</label><div class="ctl">${ctl}</div></div>`;
+const sect = (head, body, id = "") => `<div class="sect"${id ? ` id="${id}"` : ""}><h4>${head}</h4>${body}</div>`;
+const seg = (bind, val, opts) => `<div class="seg">${opts.map(([v, l]) => `<button data-seg="${bind}" data-val="${esc(v)}" class="${String(val) === String(v) ? "on" : ""}">${l}</button>`).join("")}</div>`;
+const chk = (bind, on, label) => `<label class="chk"><input type="checkbox" data-bind="${bind}" ${on ? "checked" : ""}> ${label}</label>`;
+const swatches = (bind) => `<div class="swatches">${FILAMENTS.map((f) => `<button title="${esc(f.name)}" data-swatch="${bind}" data-hex="${f.hex}" style="background:${f.hex}"></button>`).join("")}</div>`;
+const colourCtl = (bind, hex) => {
+  const f = nearestFilament(hex);
+  return `<input type="color" data-bind="${bind}" value="${esc(hex.toLowerCase())}"><input class="txt" data-bind="${bind}" data-hex="1" value="${esc(hex)}" style="width:86px"><span class="unit" title="Closest Bambu PLA Basic colour">${esc(f.name)}${f.delta > 6 ? " ≈" : ""}</span>`;
+};
+
+function renderProps() {
+  const el = $("#props");
+  const o = curObj();
+  const scrollTop = el.scrollTop;
+  let html = "";
+  if (ptab === "object") html = o ? objectProps(o) : noSel();
+  else if (ptab === "layer") html = curLayer() ? layerProps(o, curLayer()) : o ? `<div class="sect"><p class="note">Pick a layer in the outliner, or click the object again in the view to pick the layer under the pointer.</p></div>${layerList(o)}` : noSel();
+  else if (ptab === "colors") html = colorProps(o);
+  else if (ptab === "print") html = printProps();
+  el.innerHTML = html;
+  el.scrollTop = scrollTop;
+}
+const noSel = () => sect("NOTHING SELECTED", `<p class="note">Import a logo or icon (PNG, JPG, WebP or SVG) and it is split by colour into layers you can lift, shape and print. Or add a shape from the Add menu.</p><div class="btns"><button class="btn primary" data-act="open">Import image or SVG</button><button class="btn" data-act="sample">Sample logo</button></div>`);
+
+function objectProps(o) {
+  const solved = solveObject(o, project.print);
+  const wb = worldBounds(o, solved);
+  const b = o.base;
+  const sizeW = solved.bounds ? r2(solved.bounds.w * o.scale) : 0, sizeH = solved.bounds ? r2(solved.bounds.h * o.scale) : 0;
+  return sect("OBJECT", row("Name", `<input class="txt" data-bind="obj.name" value="${esc(o.name)}">`) +
+      row("Position X", num("obj.x", r2(o.x))) + row("Position Y", num("obj.y", r2(o.y))) +
+      row("Rotation", num("obj.rot", r2(o.rot), { step: 5, unit: "°" })) +
+      row("Width", num("size.w", sizeW, { step: 1, min: 1 }), "Width of the colour layers; the height follows") +
+      row("Height", num("size.h", sizeH, { step: 1, min: 1 })) +
+      row("Scale", num("obj.scalePct", r2(o.scale * 100), { step: 5, min: 1, unit: "%" })) +
+      row("", chk("obj.mirror", o.mirror, "Mirror left to right")) +
+      (wb ? `<p class="note">Footprint ${r2(wb.x1 - wb.x0)} × ${r2(wb.y1 - wb.y0)} mm, ${r2(wb.z1)} mm tall.</p>` : "") +
+      `<div class="btns"><button class="btn" data-act="center">Centre</button><button class="btn" data-act="fit">Fit to plate</button><button class="btn" data-act="duplicate">Duplicate</button><button class="btn danger" data-act="delete-obj">Delete</button></div>`) +
+    sect("STACK", row("Heights", seg("stack", o.stackStyle || "", [["flat", "Flat"], ["stepped", "Stepped"], ["tall", "Tall"]]), "Starting heights for every layer") +
+      row("", chk("obj.knockout", o.knockout, "Upper colours cut through lower ones"), "Each spot gets one colour, so layers never print inside each other") +
+      row("Overlap", num("obj.gap", o.gap, { step: 0.05, min: 0, max: 1 }), "Lower layers reach this far under the ones above, so no gaps show between colours") +
+      `<p class="note">${o.layers.length} colour layer${o.layers.length === 1 ? "" : "s"}. Heights snap to the ${project.print.layer} mm print layer.</p>`) +
+    sect("BASE PLATE", row("", chk("obj.base.on", b.on, "Print a base under the layers")) +
+      (b.on ? row("Shape", `<select data-bind="obj.base.shape">${[["silhouette", "Follow the outline"], ["rect", "Rectangle"], ["rounded", "Rounded rectangle"], ["circle", "Circle"], ["hexagon", "Hexagon"]].map(([v, l]) => `<option value="${v}" ${b.shape === v ? "selected" : ""}>${l}</option>`).join("")}</select>`) +
+        row("Margin", num("obj.base.margin", b.margin, { step: 0.5, min: 0 })) +
+        row("Thickness", num("obj.base.height", b.height, { step: 0.2, min: 0.2 })) +
+        (b.shape === "rounded" ? row("Corner", num("obj.base.radius", b.radius, { step: 1, min: 0 })) : "") +
+        row("Colour", colourCtl("obj.base.color", b.color)) + swatches("obj.base.color") +
+        row("", chk("obj.base.loop", b.loop, "Keychain loop")) +
+        (b.loop ? row("Hole", num("obj.base.loopD", b.loopD, { step: 0.5, min: 2 })) : "") : ""), "sect-base") +
+    layerList(o);
+}
+function layerList(o) {
+  const items = o.layers.map((l, i) => ({ l, i })).reverse().map(({ l }) => `<div class="ol-row layer${sel.layerId === l.id ? " sel" : ""}" data-pick-layer="${l.id}" style="padding-left:8px"><span class="sw" style="background:${esc(l.color)}"></span><span class="nm">${esc(l.name)}</span><span class="meta">${r2(l.h)} mm</span></div>`).join("");
+  return sect("LAYERS (TOP FIRST)", items || `<p class="note">No layers.</p>`);
+}
+
+function layerProps(o, l) {
+  const idx = o.layers.indexOf(l);
+  const part = solveObject(o, project.print).parts.find((p) => p.layerId === l.id);
+  const st = part ? partStats(part, project.print) : null;
+  const f = nearestFilament(l.color);
+  return sect("LAYER", row("Name", `<input class="txt" data-bind="layer.name" value="${esc(l.name)}">`) +
+      row("Colour", colourCtl("layer.color", l.color)) + swatches("layer.color") +
+      `<div class="btns"><button class="btn" data-act="snap-layer" title="Use the closest Bambu PLA Basic colour">Snap to ${esc(f.name)}</button></div>` +
+      row("", chk("layer.visible", l.visible, "Visible and printed"))) +
+    sect("SHAPE", row("Height", num("layer.h", l.h, { step: project.print.layer, min: 0.05 }), "How far this colour stands up") +
+      row("Lift", num("layer.z", l.z, { step: project.print.layer, min: 0 }), "Start this colour higher (on top of the base)") +
+      row("Grow", num("layer.grow", l.grow, { step: 0.1 }), "Make the outline fatter (+) or thinner (−)") +
+      row("Outline only", num("layer.outline", l.outline, { step: 0.2, min: 0 }), "Above 0: keep only a ring this wide around the shape") +
+      row("Top edge", seg("layer.edge", l.edge, [["none", "Square"], ["chamfer", "Chamfer"], ["round", "Round"]])) +
+      (l.edge !== "none" ? row("Edge size", num("layer.edgeSize", l.edgeSize, { step: 0.1, min: 0.1 })) : "") +
+      (part ? `<p class="note">Prints from ${r2(part.z0)} to ${r2(part.z0 + part.h)} mm${st ? ` · ${r2(st.area)} mm² · ≈${st.grams.toFixed(1)} g` : ""}.</p>` : `<p class="note warn">Nothing of this layer is left to print: it is hidden, empty, or fully covered by the layers above.</p>`) +
+      (st && st.thinPct > 8 ? `<p class="note warn">${Math.round(st.thinPct)}% of this colour is thinner than the ${project.print.nozzle} mm nozzle and may not print. Try Grow +0.2.</p>` : "")) +
+    sect("ORDER AND TOOLS", `<p class="note">Layer ${idx + 1} of ${o.layers.length} from the bottom.</p><div class="btns">
+      <button class="btn" data-act="layer-up" ${idx >= o.layers.length - 1 ? "disabled" : ""}>Move up</button>
+      <button class="btn" data-act="layer-down" ${idx <= 0 ? "disabled" : ""}>Move down</button>
+      <button class="btn" data-act="layer-merge" ${idx <= 0 ? "disabled" : ""} title="Join this colour into the layer below">Merge down</button>
+      <button class="btn" data-act="layer-dup">Duplicate</button>
+      <button class="btn" data-act="layer-outline" title="Add a new ring layer around this one">Add outline layer</button>
+      <button class="btn danger" data-act="layer-del">Delete</button></div>`) +
+    layerList(o);
+}
+
+function colorProps(o) {
+  const src = o && o.src;
+  const opts = (o && o.importOpts) || defaultImportOpts();
+  let html = sect("COLOURS ON THE PLATE", (() => {
+    const { slots } = slotsFor(project);
+    if (!slots.length) return `<p class="note">No colours yet.</p>`;
+    return `<table class="stats"><tr><th>Slot</th><th>Colour</th><th>Nearest filament</th></tr>${slots.map((s, i) => `<tr><td>${i + 1}</td><td><span class="sw" style="display:inline-block;width:12px;height:12px;vertical-align:-1px;background:${s.hex}"></span> ${s.hex}</td><td>${esc(s.name)}</td></tr>`).join("")}</table>` +
+      (slots.length > 4 ? `<p class="note warn">${slots.length} colours. One AMS lite holds 4; Bambu Studio will ask you to swap spools for the rest.</p>` : "") +
+      `<div class="btns"><button class="btn" data-act="snap-all">Snap all to filaments</button></div>`;
+  })());
+  if (!o) return html + sect("IMPORT", `<p class="note">Select an imported object to change how its colours were split.</p>`);
+  html += sect("SPLIT " + esc(o.name.toUpperCase()), (src ? "" : `<p class="note">This object wasn't imported from a picture, so it can't be re-split. Its layers can still be recoloured one by one.</p>`) +
+    (src && src.kind === "image" ? row("Colours", `<select data-imp="colors">${["auto", 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 16].map((n) => `<option value="${n}" ${String(opts.colors) === String(n) ? "selected" : ""}>${n === "auto" ? "Auto" : n}</option>`).join("")}</select>`, "How many colours to split the picture into") +
+      row("Detail", `<input type="range" data-imp="detail" min="300" max="1400" step="100" value="${opts.detail}"><span class="unit">${opts.detail}px</span>`, "Tracing resolution: more is finer and slower") +
+      row("Smooth", `<input type="range" data-imp="smooth" min="0" max="4" step="1" value="${opts.smooth}"><span class="unit">${opts.smooth}</span>`) +
+      row("Clean up", `<input type="range" data-imp="clean" min="0" max="3" step="1" value="${opts.clean}"><span class="unit">${opts.clean}</span>`, "Removes specks and jagged pixels") +
+      row("Background", `<select data-imp="removeBg">${[["auto", "Drop it if it's plain"], ["yes", "Always drop"], ["no", "Keep as a layer"]].map(([v, l]) => `<option value="${v}" ${String(opts.removeBg) === v ? "selected" : ""}>${l}</option>`).join("")}</select>`) +
+      row("Palette", seg("imp.palMode", opts.palMode, [["image", "From picture"], ["mine", "My colours"], ["filament", "Filaments"]]), "Where the colours come from") +
+      (opts.palMode === "mine" ? `<textarea class="txt" data-imp="palette" rows="3" placeholder="#FFFFFF, #000000, #C12E1F …" style="width:100%;resize:vertical">${esc((opts.palette || []).join(", "))}</textarea><div class="btns"><button class="btn" data-act="load-palette">Load palette file</button><button class="btn" data-act="palette-from-layers">Use current colours</button></div>` : "") : "") +
+    (src ? row("Width", num("imp.widthMm", opts.widthMm, { step: 5, min: 5 }), "Size of the traced logo before scaling") +
+      `<div class="btns"><button class="btn primary" data-act="reload-colors">Re-split colours</button></div><p class="note">Re-splitting rebuilds this object's layers; its position, base and stack style stay.</p>` : ""));
+  html += sect("RECOLOUR LAYERS", o.layers.map((l) => row(esc(l.name), `<input type="color" data-recolor="${l.id}" value="${esc(l.color.toLowerCase())}"><span class="unit">${esc(l.color)}</span>`)).join("") +
+    `<div class="btns"><button class="btn" data-act="merge-similar" title="Join layers whose colours are almost the same">Merge similar colours</button></div>`);
+  return html;
+}
+function defaultImportOpts() {
+  return { colors: settings.colors, detail: 700, smooth: 2, clean: 1, removeBg: "auto", palMode: "image", palette: [], widthMm: settings.importWidth };
+}
+
+function printProps() {
+  const pl = project.plate, pr = project.print;
+  const { slots, slotOf } = slotsFor(project);
+  const per = slots.map(() => 0);
+  const warn = [];
+  let maxZ = 0;
+  for (const o of project.objects) if (o.visible) for (const p of solveObject(o, pr).parts) {
+    const s = partStats(p, pr);
+    per[slotOf(p.color) - 1] += s.grams * o.scale * o.scale;
+    maxZ = Math.max(maxZ, p.z0 + p.h);
+    if (s.thinPct > 8 && o.scale <= 1.01) warn.push(`${esc(o.name)} › ${esc(p.name)}: ${Math.round(s.thinPct)}% thinner than the nozzle`);
+  }
+  const total = per.reduce((a, b) => a + b, 0);
+  return sect("PLATE", row("Printer", `<select data-bind="plate.preset">${Object.entries(PLATES).map(([k, v]) => `<option value="${k}" ${pl.preset === k ? "selected" : ""}>${esc(v.label)}</option>`).join("")}</select>`) +
+      (pl.preset === "custom" ? row("Width", num("plate.w", pl.w, { step: 10, min: 50 })) + row("Depth", num("plate.d", pl.d, { step: 10, min: 50 })) + row("Height", num("plate.h", pl.h, { step: 10, min: 20 })) : "") +
+      `<p class="note">Work area ${pl.w} × ${pl.d} mm. The red X and green Y lines mark the front-left corner, same as the printer.</p>`) +
+    sect("LAYERS", row("Layer height", `<select data-bind="print.layer">${[0.08, 0.12, 0.16, 0.2, 0.24, 0.28].map((v) => `<option value="${v}" ${pr.layer === v ? "selected" : ""}>${v} mm</option>`).join("")}</select>`) +
+      row("First layer", `<select data-bind="print.first">${[0.12, 0.16, 0.2, 0.24, 0.28].map((v) => `<option value="${v}" ${pr.first === v ? "selected" : ""}>${v} mm</option>`).join("")}</select>`) +
+      row("Nozzle", `<select data-bind="print.nozzle">${[0.2, 0.4, 0.6, 0.8].map((v) => `<option value="${v}" ${pr.nozzle === v ? "selected" : ""}>${v} mm</option>`).join("")}</select>`) +
+      row("", chk("print.snap", pr.snap, "Snap heights to whole print layers"))) +
+    sect("FILAMENT", slots.length ? `<table class="stats"><tr><th>Slot</th><th>Colour</th><th>≈ g</th></tr>${slots.map((s, i) => `<tr><td>${i + 1}</td><td style="text-align:left"><span style="display:inline-block;width:12px;height:12px;vertical-align:-1px;background:${s.hex}"></span> ${esc(s.name)}</td><td>${per[i].toFixed(1)}</td></tr>`).join("")}<tr><th>Total</th><th></th><th>${total.toFixed(1)}</th></tr></table><p class="note">Tallest point ${r2(maxZ)} mm. PLA at ${pr.density} g/cm³, solid fill; the slicer's real figure will be lower.</p>` : `<p class="note">Nothing to print yet.</p>`) +
+    (warn.length || plateBad ? sect("CHECKS", (plateBad ? `<p class="note bad">Something is off the plate.</p>` : "") + warn.map((w) => `<p class="note warn">${w}</p>`).join("")) : "") +
+    sect("EXPORT", `<div class="btns" style="flex-direction:column;align-items:stretch">
+      <button class="btn primary" data-act="export-3mf">3MF for Bambu Studio (colours on slots)</button>
+      <button class="btn" data-act="export-stl">STL, one piece</button>
+      <button class="btn" data-act="export-stl-colors">STL, one file per colour</button>
+      <button class="btn" data-act="export-svg">SVG of the layers</button>
+      <button class="btn" data-act="export-bundle">Everything in one .zip</button>
+      <button class="btn" data-act="save-project">Save project (.json)</button></div>` +
+      (insideClaude() ? `<p class="note">Inside Claude, print files come zipped: unzip and open the .3mf in Bambu Studio.</p>` : ""));
+}
+
+// live binding for inputs in the properties panel
+function resolveBind(bind) {
+  const [head, ...rest] = bind.split(".");
+  let target = { obj: curObj(), layer: curLayer(), plate: project.plate, print: project.print, size: curObj(), imp: curObj() }[head];
+  if (!target) return null;
+  const key = rest.pop();
+  for (const k of rest) target = target[k];
+  return { head, target, key };
+}
+function applyValue(el, live) {
+  const bind = el.dataset.bind; const r = resolveBind(bind); if (!r) return;
+  const { head, target, key } = r;
+  let v;
+  if (el.type === "checkbox") v = el.checked;
+  else if (el.type === "number") { v = parseFloat(el.value); if (!isFinite(v)) return; }
+  else if (el.dataset.hex) { const m = /^#?([0-9a-f]{6})$/i.exec(el.value.trim()); if (!m) return; v = "#" + m[1].toUpperCase(); }
+  else if (el.type === "color") v = el.value.toUpperCase();
+  else v = el.value;
+  if (head === "print" && (key === "layer" || key === "first" || key === "nozzle")) v = parseFloat(v);
+  if (head === "size") {
+    const o = target, b = solveObject(o, project.print).bounds; if (!b || v <= 0) return;
+    o.scale = Math.max(0.01, v / (key === "w" ? b.w : b.h));
+    view.updateObjectTransform(o);
+  } else if (head === "obj" && key === "scalePct") { target.scale = Math.max(0.01, v / 100); view.updateObjectTransform(target); }
+  else if (head === "plate" && key === "preset") { applyPlatePreset(v); view.setPlate(project.plate); }
+  else {
+    target[key] = v;
+    if (head === "plate") view.setPlate(project.plate);
+    if (head === "obj" && (key === "x" || key === "y" || key === "rot")) view.updateObjectTransform(target);
+  }
+  // keep the colour picker and hex box in step
+  if (/color$/.test(key)) $$(`[data-bind="${bind}"]`).forEach((e) => { if (e !== el) e.value = e.type === "color" ? v.toLowerCase() : v; });
+  if (live) { view.sync(project, sel); hud(); checkPlate(); stats(); }
+  else {
+    commit();
+    const rerender = el.tagName === "SELECT" || el.type === "checkbox" || head === "size" || key === "scalePct" || key === "edge";
+    refresh({ props: rerender });
+  }
+}
+$("#props").addEventListener("input", (e) => {
+  const el = e.target;
+  if (el.dataset.bind && !el.dataset.bind.startsWith("imp.") && el.type !== "checkbox" && el.tagName !== "SELECT") applyValue(el, true);
+  if (el.dataset.recolor) { const l = curObj()?.layers.find((x) => x.id === el.dataset.recolor); if (l) { l.color = el.value.toUpperCase(); view.sync(project, sel); } }
+  if (el.dataset.imp && el.type === "range") el.nextElementSibling.textContent = el.dataset.imp === "detail" ? el.value + "px" : el.value;
+});
+$("#props").addEventListener("change", (e) => {
+  const el = e.target;
+  if (el.dataset.bind) {
+    if (el.dataset.bind.startsWith("imp.")) { importOpts()[el.dataset.bind.slice(4)] = parseFloat(el.value); return; }
+    applyValue(el, false);
+  }
+  if (el.dataset.recolor) { const l = curObj()?.layers.find((x) => x.id === el.dataset.recolor); if (l) { l.color = el.value.toUpperCase(); l.name = nearestFilament(l.color).name; commit(); refresh({ props: true }); } }
+  if (el.dataset.imp) {
+    const o = importOpts(); const k = el.dataset.imp;
+    o[k] = k === "palette" ? parsePalette(el.value) : (k === "detail" || k === "smooth" || k === "clean") ? +el.value : el.value === "auto" || isNaN(+el.value) ? el.value : +el.value;
+  }
+});
+function importOpts() { const o = curObj(); if (!o) return defaultImportOpts(); o.importOpts ||= defaultImportOpts(); return o.importOpts; }
+
+$("#props").addEventListener("click", (e) => {
+  const b = e.target.closest("button, [data-pick-layer]"); if (!b) return;
+  if (b.dataset.pickLayer) { sel.layerId = b.dataset.pickLayer; ptab = "layer"; refresh({ props: true }); return; }
+  if (b.dataset.swatch) {
+    const r = resolveBind(b.dataset.swatch); if (!r) return;
+    r.target[r.key] = b.dataset.hex;
+    if (r.head === "layer") r.target.name = nearestFilament(b.dataset.hex).name;
+    commit(); refresh({ props: true }); return;
+  }
+  if (b.dataset.seg) {
+    const k = b.dataset.seg, v = b.dataset.val, o = curObj();
+    if (k === "stack" && o) { applyStackStyle(o, v); commit(`Heights: ${v}`); }
+    else if (k === "imp.palMode") { importOpts().palMode = v; }
+    else { const r = resolveBind(k); if (r) { r.target[r.key] = v; commit(); } }
+    refresh({ props: true }); return;
+  }
+});
+
+// ---------------- actions ----------------
+const ACTIONS = {
+  new() { if (project.objects.length && !confirm("Start a new, empty plate? Unsaved changes stay in undo until you reload.")) return; project = newProject(); applyPlatePreset(settings.plate); sel = { objId: null, layerId: null }; view.setPlate(project.plate); commit("New plate"); refresh({ props: true }); view.frame(); },
+  "new-go"() { project = newProject(); applyPlatePreset(settings.plate); sel = { objId: null, layerId: null }; view.setPlate(project.plate); undoStack.length = 0; commit(); refresh({ props: true }); showPage(null); view.frame(); },
+  open() { pickFile("#file-in"); },
+  "open-project"() { pickFile("#file-in"); },
+  sample() { showPage(null); importSvgText(SAMPLE_SVG, "Fjord badge"); },
+  continue() {
+    const a = store.get("stacklite.autosave", null); if (!a) return;
+    try { project = deserialize(a.data); undoStack.length = 0; commit(); sel = { objId: project.objects[0]?.id || null, layerId: null }; expanded = new Set(project.objects.map((o) => o.id)); view.setPlate(project.plate); refresh({ props: true }); showPage(null); view.frame(); }
+    catch (err) { toast("Couldn't reopen the last project: " + err.message); }
+  },
+  title() { showPage("title"); },
+  settings() { showPage("settings"); },
+  about() { showPage("about"); },
+  "page-back"() { showPage(lastPage === "title" && !project.objects.length ? "title" : null); },
+  "reset-settings"() { settings = { ...DEFAULTS }; saveSettings(); renderSettings(); toast("Settings reset"); },
+  undo, redo,
+  duplicate() {
+    const o = curObj(); if (!o) return;
+    const copy = deserialize(serialize({ ...project, objects: [o] })).objects[0];
+    copy.id = newId("o"); copy.layers.forEach((l) => (l.id = newId("l")));
+    copy.name = o.name + " copy"; copy.x = o.x + 10; copy.y = o.y - 10;
+    project.objects.push(copy); sel = { objId: copy.id, layerId: null }; expanded.add(copy.id);
+    commit("Duplicated"); refresh({ props: true });
+  },
+  delete() { if (sel.layerId) ACTIONS["layer-del"](); else ACTIONS["delete-obj"](); },
+  "delete-obj"() {
+    const o = curObj(); if (!o) return;
+    project.objects = project.objects.filter((x) => x !== o); sel = { objId: null, layerId: null };
+    commit(`Deleted ${o.name}`); refresh({ props: true });
+  },
+  center() { const o = curObj(); if (!o) return; o.x = project.plate.w / 2; o.y = project.plate.d / 2; commit("Centred"); refresh({ props: true }); },
+  fit() {
+    const o = curObj(); if (!o) return;
+    const b = solveObject(o, project.print).bounds; if (!b) return;
+    const k = Math.min((project.plate.w - 20) / b.w, (project.plate.d - 20) / b.h);
+    o.scale = Math.max(0.01, Math.floor(k * 100) / 100); o.rot = 0; o.x = project.plate.w / 2; o.y = project.plate.d / 2;
+    commit("Fitted to the plate"); refresh({ props: true }); view.frameSelection();
+  },
+  "view-top"() { view.setView("top"); }, "view-front"() { view.setView("front"); }, "view-right"() { view.setView("right"); }, "view-persp"() { view.setView("persp"); },
+  ortho() { const on = view.camera !== view.ortho; view.useOrtho(on); $("#btn-ortho").classList.toggle("on", on); },
+  "frame-sel"() { view.frameSelection(); }, "frame-all"() { view.frame(); },
+  volume() { view.toggleVolume(!view.showVolume); },
+  "add-menu"() { openMenu("add"); },
+  "add-rect"() { addShape("Rectangle", [P.rectPath(40, 25)]); },
+  "add-rounded"() { addShape("Rounded", P.roundRect(40, 25, 6)); },
+  "add-circle"() { addShape("Circle", [P.circlePath(20)]); },
+  "add-ring"() { addShape("Ring", P.diff([P.circlePath(20)], [P.circlePath(13)])); },
+  "add-hex"() { addShape("Hexagon", [P.polyPath(6, 20, 0)]); },
+  "add-star"() { addShape("Star", [P.polyPath(5, 22, Math.PI / 2, 9)]); },
+  "add-heart"() { addShape("Heart", [P.heartPath(40)]); },
+  // layer tools
+  "layer-up"() { moveLayer(1); }, "layer-down"() { moveLayer(-1); },
+  "layer-merge"() {
+    const o = curObj(), l = curLayer(); if (!o || !l) return;
+    const i = o.layers.indexOf(l); if (i <= 0) return;
+    const below = o.layers[i - 1];
+    below.paths = P.union(below.paths, l.paths); touch(below);
+    o.layers.splice(i, 1); sel.layerId = below.id; commit(`Merged into ${below.name}`); refresh({ props: true });
+  },
+  "layer-dup"() {
+    const o = curObj(), l = curLayer(); if (!o || !l) return;
+    const c = newLayer({ ...l, id: undefined, name: l.name + " copy", paths: l.paths.map((p) => p.slice()) }); c.id = newId("l");
+    o.layers.splice(o.layers.indexOf(l) + 1, 0, c); sel.layerId = c.id; commit("Layer duplicated"); refresh({ props: true });
+  },
+  "layer-outline"() {
+    const o = curObj(), l = curLayer(); if (!o || !l) return;
+    const ring = P.diff(P.offset(l.paths, 1.2), l.paths);
+    const c = newLayer({ name: "Outline", color: "#FFFFFF", paths: ring, h: l.h, z: l.z });
+    o.layers.splice(o.layers.indexOf(l) + 1, 0, c); sel.layerId = c.id; commit("Outline layer added: 1.2 mm ring"); refresh({ props: true });
+  },
+  "layer-del"() {
+    const o = curObj(), l = curLayer(); if (!o || !l) return;
+    if (o.layers.length === 1) return ACTIONS["delete-obj"]();
+    o.layers = o.layers.filter((x) => x !== l); sel.layerId = null; ptab = "object"; commit(`Deleted layer ${l.name}`); refresh({ props: true });
+  },
+  "snap-layer"() { const l = curLayer(); if (!l) return; const f = nearestFilament(l.color); l.color = f.hex; l.name = f.name; commit(`Snapped to ${f.name}`); refresh({ props: true }); },
+  "snap-all"() {
+    for (const o of project.objects) { for (const l of o.layers) { const f = nearestFilament(l.color); l.color = f.hex; l.name = f.name; } o.base.color = nearestFilament(o.base.color).hex; }
+    commit("Every colour snapped to the nearest filament"); refresh({ props: true });
+  },
+  "merge-similar"() { const o = curObj(); if (!o) return; const n = mergeSimilar(o, 12); commit(n ? `Merged ${n} near-duplicate colour${n > 1 ? "s" : ""}` : "No colours close enough to merge"); refresh({ props: true }); },
+  "load-palette"() { pickFile("#palette-in"); },
+  "palette-from-layers"() { const o = curObj(); if (!o) return; importOpts().palette = o.layers.map((l) => l.color); renderProps(); },
+  "reload-colors"() { reloadColors(); },
+  "sheet-min"() { $("#side").classList.toggle("min"); view.resize(); },
+  "export-3mf"() { doExport("3mf"); }, "export-stl"() { doExport("stl"); }, "export-stl-colors"() { doExport("stl-colors"); },
+  "export-svg"() { doExport("svg"); }, "export-bundle"() { doExport("bundle"); }, "save-project"() { doExport("project"); },
+};
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-act]");
+  if (b && !b.closest("#outliner") && ACTIONS[b.dataset.act]) { closeMenus(); ACTIONS[b.dataset.act](); return; }
+  const t = e.target.closest("[data-tool]"); if (t) { setTool(t.dataset.tool); return; }
+  const tab = e.target.closest("[data-tab]"); if (tab) { ptab = tab.dataset.tab; refresh({ props: true }); mobileSheet("props"); return; }
+  const pt = e.target.closest("[data-ptab]"); if (pt) { ptab = pt.dataset.ptab; refresh({ props: true }); return; }
+  const sh = e.target.closest(".sheet-tabs [data-sheet]"); if (sh) { mobileSheet(sh.dataset.sheet); return; }
+  const mb = e.target.closest(".menu > button");
+  if (mb) { const m = mb.parentElement; const open = m.classList.contains("open"); closeMenus(); if (!open) m.classList.add("open"); return; }
+  if (!e.target.closest(".menu")) closeMenus();
+});
+$$(".menu > button").forEach((b) => b.addEventListener("pointerenter", () => { if ($(".menu.open") && !b.parentElement.classList.contains("open")) { closeMenus(); b.parentElement.classList.add("open"); } }));
+function closeMenus() { $$(".menu.open").forEach((m) => m.classList.remove("open")); }
+function openMenu(name) { closeMenus(); $(`.menu[data-menu="${name}"]`)?.classList.add("open"); }
+function mobileSheet(which) { const s = $("#side"); s.dataset.sheet = which; s.classList.remove("min"); $$(".sheet-tabs [data-sheet]").forEach((b) => b.classList.toggle("on", b.dataset.sheet === which)); }
+
+function setTool(t) {
+  tool = t; view.setTool(t);
+  $$("#tools [data-tool]").forEach((b) => b.classList.toggle("on", b.dataset.tool === t));
+  const tips = { select: "Select: click an object, click again for the layer under the pointer", move: "Move: drag the arrows to slide on the plate", rotate: "Rotate: drag the ring to turn around Z", scale: "Scale: drag a handle to resize evenly", measure: "Measure: click two points" };
+  status(tips[t] || "");
+  if ((t === "move" || t === "rotate" || t === "scale") && !curObj()) toast("Select an object first");
+}
+function liveTransformFields(o) {
+  if (ptab !== "object") return;
+  const set = (b, v) => { const el = $(`#props [data-bind="${b}"]`); if (el && document.activeElement !== el) el.value = v; };
+  set("obj.x", r2(o.x)); set("obj.y", r2(o.y)); set("obj.rot", r2(o.rot)); set("obj.scalePct", r2(o.scale * 100));
+  const b = solveObject(o, project.print).bounds;
+  if (b) { set("size.w", r2(b.w * o.scale)); set("size.h", r2(b.h * o.scale)); }
+}
+function moveLayer(dir) {
+  const o = curObj(), l = curLayer(); if (!o || !l) return;
+  const i = o.layers.indexOf(l), j = i + dir; if (j < 0 || j >= o.layers.length) return;
+  [o.layers[i], o.layers[j]] = [o.layers[j], o.layers[i]];
+  commit(dir > 0 ? "Layer moved up" : "Layer moved down"); refresh({ props: true });
+}
+function addShape(name, paths) {
+  const f = FILAMENTS[(project.objects.length * 5 + 10) % FILAMENTS.length];
+  const o = newObject(name, [{ name: f.name, color: f.hex, paths: P.normalize(paths) }], project.plate);
+  o.layers[0].h = 3; o.base.on = false; o.stackStyle = "";
+  placeNew(o);
+  project.objects.push(o); sel = { objId: o.id, layerId: null }; ptab = "object"; expanded.add(o.id);
+  commit(`Added ${name.toLowerCase()}`); refresh({ props: true });
+}
+function placeNew(o) {
+  const n = project.objects.length;
+  o.x = project.plate.w / 2 + (n % 3) * 12 * (n ? 1 : 0);
+  o.y = project.plate.d / 2 - (n % 3) * 12 * (n ? 1 : 0);
+}
+function mergeSimilar(o, tol) {
+  let merged = 0;
+  for (let i = 0; i < o.layers.length; i++) for (let j = i + 1; j < o.layers.length; j++) {
+    if (hexDelta(o.layers[i].color, o.layers[j].color) < tol) {
+      o.layers[i].paths = P.union(o.layers[i].paths, o.layers[j].paths); touch(o.layers[i]);
+      o.layers.splice(j, 1); j--; merged++;
+    }
+  }
+  return merged;
+}
+
+// ---------------- import ----------------
+function pickFile(sel) { const i = $(sel); i.value = ""; i.click(); }
+$("#file-in").addEventListener("change", (e) => { const f = e.target.files[0]; if (f) importFile(f); });
+$("#palette-in").addEventListener("change", async (e) => {
+  const f = e.target.files[0]; if (!f) return;
+  const pal = parsePalette(await f.text());
+  if (!pal.length) return toast("No colours found in that file");
+  const o = importOpts(); o.palette = pal; o.palMode = "mine"; renderProps(); toast(`${pal.length} colours loaded`);
+});
+async function importFile(file) {
+  showPage(null);
+  const name = file.name.replace(/\.[^.]+$/, "") || "Logo";
+  try {
+    if (/\.json$/i.test(file.name) || file.type === "application/json") {
+      project = deserialize(await file.text()); undoStack.length = 0; commit("Project opened");
+      sel = { objId: project.objects[0]?.id || null, layerId: null }; expanded = new Set(project.objects.map((o) => o.id));
+      view.setPlate(project.plate); refresh({ props: true }); view.frame(); return;
+    }
+    if (/\.svg$/i.test(file.name) || file.type === "image/svg+xml") return importSvgText(await file.text(), name);
+    busy("Reading the picture…");
+    const img = await fileToImage(file);
+    const dataURL = await new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(file); });
+    const opts = defaultImportOpts();
+    const o = await traceToObject(img, opts, name);
+    o.src = { kind: "image", name: file.name, dataURL };
+    o.importOpts = opts;
+    addImported(o);
+  } catch (err) {
+    console.error(err);
+    toast("Couldn't import that file: " + (err.message || err), 5000);
+  } finally { busy(null); }
+}
+function rasterOpts(opts) {
+  const palette = opts.palMode === "mine" ? opts.palette : opts.palMode === "filament" ? FILAMENTS.map((f) => f.hex) : null;
+  return { colors: opts.colors, palette: palette && palette.length ? palette : null, removeBg: opts.removeBg === "yes" ? true : opts.removeBg === "no" ? false : "auto",
+    clean: opts.clean, detail: opts.detail, smooth: opts.smooth, widthMm: opts.widthMm };
+}
+async function traceToObject(img, opts, name) {
+  busy("Splitting colours and tracing outlines…");
+  const res = await imageToLayers(img, rasterOpts(opts));
+  if (!res.layers.length) throw new Error("no shapes found. Try more colours or keep the background.");
+  // largest colour at the bottom of the stack
+  const o = newObject(name, res.layers, project.plate, {});
+  if (!settings.base) o.base.on = false;
+  applyStackStyle(o, settings.style);
+  status(`Split into ${res.layers.length} colour layers${res.info.bgRemoved ? ", background dropped" : ""}.`);
+  return o;
+}
+function importSvgText(text, name) {
+  try {
+    const opts = defaultImportOpts();
+    const res = svgToLayers(text, { widthMm: opts.widthMm });
+    if (!res.layers.length) throw new Error("no filled shapes found in the SVG");
+    const o = newObject(name, res.layers, project.plate);
+    if (!settings.base) o.base.on = false;
+    applyStackStyle(o, settings.style);
+    o.src = { kind: "svg", name, text: text.length < 1_500_000 ? text : null };
+    o.importOpts = opts;
+    addImported(o);
+    status(`${name}: ${res.layers.length} colour layers from the SVG.`);
+  } catch (err) { console.error(err); toast("Couldn't read that SVG: " + (err.message || err), 5000); }
+}
+function addImported(o) {
+  if (project.name === "Untitled" && !project.objects.length) project.name = o.name;
+  placeNew(o);
+  project.objects.push(o);
+  sel = { objId: o.id, layerId: null }; ptab = "object"; expanded.add(o.id);
+  commit(`Imported ${o.name}`);
+  refresh({ props: true });
+  view.frameSelection();
+}
+async function reloadColors() {
+  const o = curObj(); if (!o || !o.src) return;
+  const opts = importOpts();
+  try {
+    let layers;
+    if (o.src.kind === "svg") {
+      if (!o.src.text) throw new Error("the SVG wasn't kept with this project");
+      layers = svgToLayers(o.src.text, { widthMm: opts.widthMm }).layers;
+    } else {
+      if (!o.src.dataURL) throw new Error("the picture wasn't kept with this project (it was too big)");
+      busy("Re-splitting colours…");
+      const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error("couldn't load the picture")); i.src = o.src.dataURL; });
+      const res = await imageToLayers(img, rasterOpts(opts));
+      layers = res.layers;
+    }
+    if (!layers.length) throw new Error("no shapes found with these settings");
+    const fresh = newObject(o.name, layers, project.plate);
+    o.layers = fresh.layers;
+    applyStackStyle(o, o.stackStyle || settings.style);
+    sel.layerId = null;
+    commit(`Re-split into ${o.layers.length} colours`); refresh({ props: true });
+  } catch (err) { toast("Couldn't re-split: " + err.message, 5000); }
+  finally { busy(null); }
+}
+
+// drag and drop, paste
+let dragDepth = 0;
+window.addEventListener("dragenter", (e) => { if (e.dataTransfer?.types?.includes("Files")) { dragDepth++; $("#drop-hint").hidden = false; e.preventDefault(); } });
+window.addEventListener("dragleave", () => { dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) $("#drop-hint").hidden = true; });
+window.addEventListener("dragover", (e) => e.preventDefault());
+window.addEventListener("drop", (e) => { e.preventDefault(); dragDepth = 0; $("#drop-hint").hidden = true; const f = e.dataTransfer.files[0]; if (f) importFile(f); });
+window.addEventListener("paste", (e) => {
+  if (e.target.closest?.("input, textarea")) return;
+  const item = [...(e.clipboardData?.items || [])].find((i) => i.kind === "file" && i.type.startsWith("image/"));
+  if (item) { const f = item.getAsFile(); importFile(new File([f], "Pasted image.png", { type: f.type })); }
+});
+
+// ---------------- export ----------------
+async function doExport(what) {
+  try {
+    busy("Building the print files…");
+    await new Promise((r) => setTimeout(r, 30));
+    const res = await exportAs(project, what, serialize);
+    busy(null);
+    if (res === "saved") toast(what === "project" ? "Project saved" : "Saved");
+    if (plateBad && what !== "project") toast("Saved, but something is off the plate: check before slicing", 4500);
+  } catch (err) {
+    busy(null);
+    if (err && err.code === "declined") return;
+    console.error(err);
+    toast(err.code === "rate_limited" ? "A save is already waiting for you to confirm" : "Export failed: " + (err.message || err), 5000);
+  }
+}
+
+// ---------------- slice slider ----------------
+$("#zclip-in").addEventListener("input", (e) => {
+  let maxZ = 0;
+  for (const o of project.objects) if (o.visible) for (const p of solveObject(o, project.print).parts) maxZ = Math.max(maxZ, p.z0 + p.h);
+  const t = +e.target.value / 100;
+  if (t >= 0.999 || !maxZ) { view.setClip(null); $("#zclip-val").textContent = "all"; return; }
+  const z = Math.max(project.print.first, snapper(project.print)(t * maxZ));
+  view.setClip(z + 1e-3);
+  $("#zclip-val").textContent = `${z.toFixed(2)} mm`;
+});
+
+// ---------------- keyboard ----------------
+window.addEventListener("keydown", (e) => {
+  if (e.target.closest?.("input, textarea, select")) { if (e.key === "Escape") e.target.blur(); return; }
+  if (!$("#page-title").hidden || !$("#page-settings").hidden || !$("#page-about").hidden) { if (e.key === "Escape") ACTIONS["page-back"](); return; }
+  const k = e.key.toLowerCase(), mod = e.ctrlKey || e.metaKey;
+  const go = (a) => { e.preventDefault(); ACTIONS[a](); };
+  if (mod && k === "z") return go(e.shiftKey ? "redo" : "undo");
+  if (mod && k === "y") return go("redo");
+  if (mod && k === "d") return go("duplicate");
+  if (mod && k === "o") return go("open");
+  if (mod && k === "s") return go("save-project");
+  if (mod && k === "e") return go("export-3mf");
+  if (mod && k === "n") return go("new");
+  if (mod) return;
+  const toolKeys = { w: "select", q: "select", g: "move", r: "rotate", s: "scale", m: "measure" };
+  if (toolKeys[k]) return setTool(toolKeys[k]);
+  if (k === "x" || k === "delete" || k === "backspace") return go("delete");
+  if (k === "c") return go("center");
+  if (k === "f") return go("frame-sel");
+  if (k === "home") return go("frame-all");
+  if (k === "7") return go("view-top");
+  if (k === "1") return go("view-front");
+  if (k === "3") return go("view-right");
+  if (k === "0") return go("view-persp");
+  if (k === "5") return go("ortho");
+  if (k === "escape") { closeMenus(); view.clearMeasure(); if (tool !== "select") setTool("select"); }
+});
+
+// ---------------- pages ----------------
+let lastPage = "title";
+function showPage(name) {
+  for (const p of ["title", "settings", "about"]) $("#page-" + p).hidden = p !== name;
+  if (name) lastPage = name === "title" ? "title" : lastPage;
+  if (name === "title") {
+    const a = store.get("stacklite.autosave", null);
+    $("#btn-continue").hidden = !a;
+    $("#recent-note").innerHTML = a ? `<span class="note">Last project: <b>${esc(a.name)}</b>, ${new Date(a.at).toLocaleString()}</span>` : "";
+  }
+  if (name === "settings") renderSettings();
+  if (!name) { view.resize(); }
+}
+function renderSettings() {
+  const s = settings;
+  $("#settings-form").innerHTML =
+    row("Start plate", `<select data-set="plate">${Object.entries(PLATES).filter(([k]) => k !== "custom").map(([k, v]) => `<option value="${k}" ${s.plate === k ? "selected" : ""}>${esc(v.label)}</option>`).join("")}</select>`) +
+    row("Import width", `<input class="num" type="number" data-set="importWidth" value="${s.importWidth}" min="5" max="400" step="5"><span class="unit">mm</span>`) +
+    row("Colours", `<select data-set="colors">${["auto", 2, 3, 4, 5, 6, 8, 10, 12, 16].map((n) => `<option value="${n}" ${String(s.colors) === String(n) ? "selected" : ""}>${n === "auto" ? "Auto" : n}</option>`).join("")}</select>`) +
+    row("Heights", `<select data-set="style">${[["flat", "Flat"], ["stepped", "Stepped"], ["tall", "Tall"]].map(([v, l]) => `<option value="${v}" ${s.style === v ? "selected" : ""}>${l}</option>`).join("")}</select>`) +
+    row("", `<label class="chk"><input type="checkbox" data-set="base" ${s.base ? "checked" : ""}> Add a base plate to imports</label>`) +
+    row("", `<label class="chk"><input type="checkbox" data-set="autosave" ${s.autosave ? "checked" : ""}> Remember the last project in this browser</label>`);
+}
+$("#settings-form").addEventListener("change", (e) => {
+  const el = e.target, k = el.dataset.set; if (!k) return;
+  settings[k] = el.type === "checkbox" ? el.checked : el.type === "number" ? +el.value : k === "colors" && el.value !== "auto" ? +el.value : el.value;
+  saveSettings();
+  if (k === "plate" && !project.objects.length) { applyPlatePreset(settings.plate); view.setPlate(project.plate); view.frame(); hud(); }
+  if (k === "autosave" && !el.checked) store.del("stacklite.autosave");
+});
+
+// ---------------- sample logo (original artwork) ----------------
+const SAMPLE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+<circle cx="100" cy="100" r="96" fill="#0A2989"/>
+<circle cx="100" cy="100" r="84" fill="#8FD0F2"/>
+<circle cx="138" cy="66" r="17" fill="#FEC600"/>
+<path d="M33 150 L72 84 L96 118 L124 76 L168 150 Z" fill="#3F8E43"/>
+<path d="M72 84 L84 104 L77 100 L71 107 L64 99 L59 103 Z M124 76 L138 98 L130 94 L123 101 L116 94 L111 97 Z" fill="#E8EEF0"/>
+<path d="M32.5 150 L167.5 150 A84 84 0 0 1 32.5 150 Z" fill="#0086D6"/>
+<path d="M58 164 q10 -6 20 0 t20 0 t20 0 t20 0 M72 176 q10 -6 20 0 t20 0 t20 0" stroke="#FFFFFF" stroke-width="3.2" fill="none" stroke-linecap="round"/>
+</svg>`;
+
+// ---------------- start ----------------
+setTool("select");
+commit();
+refresh({ props: true });
+showPage("title");
+window.__stacklite = { get project() { return project; }, view, ACTIONS, importSvgText, importFile };

@@ -1,0 +1,26 @@
+# StackLite
+
+A simple, Blender-shaped editor for multi-colour 3D prints. Import a logo or icon (PNG, JPG, WebP or SVG) and StackLite splits it by colour into layers you can lift, shape and stack on a 250 mm Bambu A1 plate, then exports a Bambu Studio 3MF with every colour already on its filament slot.
+
+Open `index.html` from any static web server (for example `python3 -m http.server`) on a PC or a phone. Everything it needs is in this folder; there is no build step.
+
+## What it does
+
+- **Import:** raster logos are split into colours in Lab space (auto or 2–16 colours, your own palette, or Bambu PLA colours), the plain background is dropped, and every colour is traced to smooth outlines. SVGs are read as vector shapes, grouped by fill and stroke colour.
+- **Edit:** viewport with orbit, pan and zoom; select, move, rotate, scale and a measuring tape; an outliner of objects and layers; properties for each object, layer, colour split and print.
+- **Layers:** height, lift, grow or shrink, outline-only rings, square, chamfered or rounded top edges, reorder, merge, duplicate and add an outline layer. Upper colours cut through lower ones, so every spot of the print is one colour.
+- **Base plate:** follow the outline, rectangle, rounded rectangle, circle or hexagon, with margin, thickness, colour and an optional keychain loop.
+- **Plates:** Bambu A1 250 mm work area (default), A1 full 256 mm bed, A1 mini, X1/P1, a 300 mm large plate, or custom. All sizes are millimetres; heights snap to the print layer.
+- **Export:** Bambu Studio 3MF (one part per colour, slots and A1 settings set, prime tower placed clear of the print), STL as one piece or one per colour, an SVG of the layers, or everything in a zip. Projects save as `.stacklite.json` and autosave in the browser.
+
+## Files
+
+- `index.html`, `app.css` — the page and its look.
+- `js/main.js` — app shell, menus, outliner, properties, undo, import and export flows.
+- `js/trace.js` — colour split and outline tracing; SVG reading.
+- `js/model.js` — the project model and the layer solver (knockout, base plate, height snapping).
+- `js/geometry.js`, `js/viewport.js` — meshes and the 3D view.
+- `js/exporters.js`, `js/bambu_a1.js` — 3MF, STL and SVG writers and the A1 printer config.
+- `vendor/` — Three.js r170 (MIT), Clipper 6.4.2 (Boost), fflate 0.8.2 (MIT).
+
+The app name lives in one place: `APP_NAME` in `js/model.js`.
