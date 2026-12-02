@@ -31,6 +31,7 @@ $$("[data-appname]").forEach((e) => (e.textContent = APP_NAME));
   $$("[data-typo-b]").forEach((e) => (e.textContent = b.toUpperCase()));
   const words = [APP_NAME.toUpperCase(), "250 × 250 MM", "LAYER 0.12", "BAMBU A1", "Z UP", "4+ COLOURS", "KNOCKOUT", "BASE 1.6", "NOZZLE 0.4", "3MF", "PLA"];
   const lines = Array.from({ length: 60 }, (_, i) => Array.from({ length: 14 }, (_, j) => words[(i * 3 + j) % words.length]).join("   ·   "));
+  $$("[data-typo-word]").forEach((e) => (e.textContent = APP_NAME.toUpperCase()));
   $$("[data-typo-lines]").forEach((e) => (e.textContent = lines.join("\n")));
 }
 
@@ -794,6 +795,10 @@ const SAMPLE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200
 <path d="M32.5 150 L167.5 150 A84 84 0 0 1 32.5 150 Z" fill="#0086D6"/>
 <path d="M58 164 q10 -6 20 0 t20 0 t20 0 t20 0 M72 176 q10 -6 20 0 t20 0 t20 0" stroke="#FFFFFF" stroke-width="3.2" fill="none" stroke-linecap="round"/>
 </svg>`;
+
+// title-page art
+$$("[data-sample-thumb]").forEach((e) => (e.innerHTML = SAMPLE_SVG));
+$$("[data-spools]").forEach((e) => (e.innerHTML = FILAMENTS.slice(0, 15).map((f) => `<i style="background:${f.hex}" title="${esc(f.name)}"></i>`).join("")));
 
 // ---------------- start ----------------
 setTool("select");

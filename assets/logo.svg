@@ -1,11 +1,16 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <!-- StackLite mark: HueLite's three stacked bars, reshaped as a VR headset.
-       Top bar = headband (strap runs out past it), middle = visor with two
-       tracking-camera lenses, bottom = faceplate with a nose gap. -->
   <rect width="512" height="512" fill="#121212"/>
-  <rect x="112" y="171" width="288" height="12" rx="6" fill="#F6C99A" opacity=".45"/>
-  <rect x="153" y="157" width="207" height="49" fill="#F6C99A"/>
-  <path fill="#D9573B" fill-rule="evenodd"
-        d="M165 208h183v50H165z M210 233m-10 0a10 10 0 1 0 20 0a10 10 0 1 0-20 0z M303 233m-10 0a10 10 0 1 0 20 0a10 10 0 1 0-20 0z"/>
-  <path fill="#4B2BB5" d="M177 260h159v39a10 10 0 0 1-10 10h-47l-6-17a17 17 0 0 0-34 0l-6 17h-46a10 10 0 0 1-10-10z"/>
+  <!-- halo strap: the band that goes over the head, seen from the front -->
+  <path d="M104 262 C104 132 408 132 408 262" fill="none" stroke="#F6C99A" stroke-width="26" stroke-linecap="round"/>
+  <rect x="92" y="226" width="40" height="64" rx="14" fill="#F6C99A"/>
+  <rect x="380" y="226" width="40" height="64" rx="14" fill="#F6C99A"/>
+  <!-- visor front, looking at you: two tracking cameras and a glass sheen -->
+  <rect x="122" y="196" width="268" height="112" rx="30" fill="#D9573B"/>
+  <rect x="150" y="212" width="212" height="8" rx="4" fill="#FFFFFF" opacity=".22"/>
+  <circle cx="178" cy="256" r="14" fill="#121212"/>
+  <circle cx="334" cy="256" r="14" fill="#121212"/>
+  <circle cx="178" cy="256" r="5" fill="#F6C99A"/>
+  <circle cx="334" cy="256" r="5" fill="#F6C99A"/>
+  <!-- face cushion with the nose gap -->
+  <path fill="#4B2BB5" d="M168 308h176v28a16 16 0 0 1-16 16h-48l-8-20a16 16 0 0 0-32 0l-8 20h-48a16 16 0 0 1-16-16z"/>
 </svg>
