@@ -7,6 +7,7 @@ import { zipSync, strToU8 } from "../vendor/fflate.js";
 import { A1_COMMON, A1_PER_FILAMENT, STUDIO_VERSION } from "./bambu_a1.js";
 import { partGeometry, weld } from "./geometry.js";
 import { solveObject, slotsFor, swapPlan, PLATES, APP_NAME } from "./model.js";
+import { paintCode } from "./mesh.js";
 import * as P from "./clip.js";
 
 const NS_CORE = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02";
@@ -28,7 +29,12 @@ export function collect(project) {
     const m = new THREE.Matrix4().compose(
       new THREE.Vector3(o.x + offX, o.y + offY, 0),
       new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), THREE.MathUtils.degToRad(o.rot)),
-      new THREE.Vector3(o.scale, o.scale, 1));
+      new THREE.Vector3(o.scale, o.scale, o.kind === "mesh" ? o.scale : 1));
+    if (o.kind === "mesh") {
+      const part = meshPart(o, solved, m, slotOf);
+      if (part) objects.push({ name: o.name, parts: [part], box: meshBox([part]), mesh: true });
+      continue;
+    }
     const parts = [];
     for (const part of solved.parts) {
       const geo = partGeometry(part);
@@ -41,6 +47,43 @@ export function collect(project) {
     if (parts.length) objects.push({ name: o.name, parts, box: meshBox(parts) });
   }
   return { bed, objects, slots };
+}
+/** A model object as one part at full detail; faces in other colours carry
+ *  Bambu Studio paint codes for their filament slot. */
+function meshPart(o, solved, matrix, slotOf) {
+  const b = solved.mesh;
+  if (!b.tri.length) return null;
+  const e = matrix.elements, P = b.pos, n = P.length / 3;
+  const V = new Float32Array(P.length);
+  for (let i = 0; i < n; i++) {
+    const x = P[3 * i], y = P[3 * i + 1], z = P[3 * i + 2];
+    V[3 * i] = e[0] * x + e[4] * y + e[8] * z + e[12];
+    V[3 * i + 1] = e[1] * x + e[5] * y + e[9] * z + e[13];
+    V[3 * i + 2] = e[2] * x + e[6] * y + e[10] * z + e[14];
+  }
+  // drop points no face uses (deleted faces, hidden parts)
+  const used = new Int32Array(n).fill(-1);
+  let k = 0;
+  for (let i = 0; i < b.tri.length; i++) if (used[b.tri[i]] < 0) used[b.tri[i]] = k++;
+  const vertices = new Float32Array(k * 3);
+  for (let i = 0; i < n; i++) if (used[i] >= 0) vertices.set(V.subarray(3 * i, 3 * i + 3), 3 * used[i]);
+  const triangles = new Uint32Array(b.tri.length);
+  for (let i = 0; i < b.tri.length; i++) triangles[i] = used[b.tri[i]];
+  // the part's own filament is the colour covering most of it
+  const cols = o.mesh.colors;
+  const slotArea = new Map();
+  cols.forEach((hex, i) => { const s = slotOf(hex); slotArea.set(s, (slotArea.get(s) || 0) + (b.area[i] || 0)); });
+  const main = [...slotArea.entries()].sort((a, c) => c[1] - a[1])[0][0];
+  const slotOfIdx = cols.map((hex) => slotOf(hex));
+  let paint = null;
+  for (let t = 0; t < b.tcol.length; t++) {
+    const s = slotOfIdx[b.tcol[t]];
+    if (s === main) continue;
+    paint ||= new Array(b.tcol.length).fill("");
+    paint[t] = paintCode(s);
+  }
+  const hex = cols[b.tcol.findIndex((c) => slotOfIdx[c] === main)] || cols[0];
+  return { name: o.name, color: hex.toUpperCase(), slot: main, mesh: { vertices, triangles }, paint, kind: "mesh" };
 }
 function meshBox(parts) {
   const b = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
@@ -85,7 +128,8 @@ function modelXml(name, objects) {
       const V = part.mesh.vertices, T = part.mesh.triangles;
       for (let i = 0; i < V.length; i += 3) L.push(`     <vertex x="${fmt(V[i] - cx)}" y="${fmt(V[i + 1] - cy)}" z="${fmt(V[i + 2])}"/>`);
       L.push("    </vertices>", "    <triangles>");
-      for (let i = 0; i < T.length; i += 3) L.push(`     <triangle v1="${T[i]}" v2="${T[i + 1]}" v3="${T[i + 2]}"/>`);
+      const pc = part.paint;
+      for (let i = 0; i < T.length; i += 3) L.push(pc && pc[i / 3] ? `     <triangle v1="${T[i]}" v2="${T[i + 1]}" v3="${T[i + 2]}" paint_color="${pc[i / 3]}"/>` : `     <triangle v1="${T[i]}" v2="${T[i + 1]}" v3="${T[i + 2]}"/>`);
       L.push("    </triangles>", "   </mesh>", "  </object>");
     }
     id++; ob.id = id; ob.cx = cx; ob.cy = cy;
@@ -200,7 +244,7 @@ export function makeSvg(project) {
   const out = [`<svg xmlns="http://www.w3.org/2000/svg" width="${w}mm" height="${d}mm" viewBox="0 0 ${w} ${d}">`,
     `<title>${esc(project.name)} · ${APP_NAME}</title>`];
   for (const o of project.objects) {
-    if (!o.visible) continue;
+    if (!o.visible || o.kind === "mesh") continue;
     const c = Math.cos((o.rot * Math.PI) / 180), s = Math.sin((o.rot * Math.PI) / 180);
     out.push(`<g id="${esc(safeName(o.name))}">`);
     for (const part of solveObject(o, project.print).parts) {
@@ -231,6 +275,7 @@ export function slotNote(project, col, tower) {
   if (plan.conflict) L.push("", `At ${+plan.conflict.z.toFixed(2)} mm more than 4 colours print on one layer, so it needs more than one AMS lite.`);
   L.push("", `Layer height ${project.print.layer} mm, first layer ${project.print.first} mm.`);
   if (tower && !tower.fits) L.push("The prime tower may overlap the print: move it in Bambu Studio before slicing.");
+  if (col.objects.some((o) => o.mesh)) L.push("", "3D models keep every triangle and their painted colours in the .3mf. The per-colour STLs leave models out, because a painted surface cut by colour isn't a solid piece.");
   L.push("", "Open the .3mf in Bambu Studio: each colour is a part already set to its slot.");
   return L.join("\n");
 }
@@ -274,7 +319,7 @@ export async function exportAs(project, what, serializeFn) {
   const perColour = () => {
     const f = {};
     col.slots.forEach((s, i) => {
-      const parts = all.filter((p) => p.slot === i + 1);
+      const parts = all.filter((p) => p.slot === i + 1 && p.kind !== "mesh");
       if (parts.length) f[`${base}-${i + 1}-${safeName(s.name)}.stl`] = makeStl(parts, `${s.name} ${s.hex}`);
     });
     return f;

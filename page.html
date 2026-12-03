@@ -13,7 +13,7 @@
     <div class="brand"><img src="assets/logo.svg" alt=""><span data-appname>StackLite</span></div>
     <div class="menu" data-menu="file"><button>File</button><div class="drop">
       <button data-act="new">New plate <kbd>Ctrl N</kbd></button>
-      <button data-act="open">Open image or SVG… <kbd>Ctrl O</kbd></button>
+      <button data-act="open">Import image, SVG or 3D model… <kbd>Ctrl O</kbd></button>
       <button data-act="open-project">Open project…</button>
       <button data-act="sample">Add sample logo</button>
       <hr>
@@ -76,9 +76,10 @@
     <button data-tool="move" title="Move (G)"><svg viewBox="0 0 24 24"><path d="M12 2v20M2 12h20M12 2l-3 3M12 2l3 3M12 22l-3-3M12 22l3-3M2 12l3-3M2 12l3 3M22 12l-3-3M22 12l-3 3"/></svg></button>
     <button data-tool="rotate" title="Rotate (R)"><svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 3v5h-5"/></svg></button>
     <button data-tool="scale" title="Scale (S)"><svg viewBox="0 0 24 24"><rect x="3" y="11" width="10" height="10"/><path d="M13 11l8-8M15 3h6v6"/></svg></button>
+    <button data-tool="brush" title="Brush faces on a 3D model (B)"><svg viewBox="0 0 24 24"><path d="M14 4l6 6-8 8-6-6z"/><path d="M6 12l-3 7 7-3"/></svg></button>
     <button data-tool="measure" title="Measure (M)"><svg viewBox="0 0 24 24"><path d="M3 17L17 3l4 4L7 21z"/><path d="M7 13l2 2M10 10l2 2M13 7l2 2"/></svg></button>
     <div class="sep"></div>
-    <button data-act="open" title="Import image or SVG (Ctrl O)"><svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 19h16"/></svg></button>
+    <button data-act="open" title="Import image, SVG or 3D model (Ctrl O)"><svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 19h16"/></svg></button>
     <button data-act="add-text" title="Add text (T)"><svg viewBox="0 0 24 24"><path d="M5 5h14M12 5v14M9 19h6"/></svg></button>
     <button data-act="add-menu" title="Add a shape"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
     <button data-act="frame-sel" title="Frame (F)"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></button>
@@ -97,7 +98,7 @@
     </div>
     <div id="measure-label" hidden></div>
     <div id="busy" hidden><div id="busy-msg">Working…</div></div>
-    <div class="drop-hint" id="drop-hint" hidden>Drop an image, SVG or project to add it</div>
+    <div class="drop-hint" id="drop-hint" hidden>Drop an image, SVG, 3D model (3MF, STL, OBJ) or project to add it</div>
   </main>
 
   <aside id="side" data-sheet="props">
@@ -129,7 +130,7 @@
 </div>
 
 <div id="toast" hidden></div>
-<input type="file" id="file-in" hidden accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/svg+xml,.svg,.json">
+<input type="file" id="file-in" hidden multiple accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/svg+xml,.svg,.json,.stl,.obj,.mtl,.3mf,model/stl,model/3mf">
 <input type="file" id="font-in" hidden accept=".ttf,.otf,.woff,font/ttf,font/otf,font/woff">
 <input type="file" id="palette-in" hidden accept=".txt,.json,.gpl,.hex,.csv,text/plain,application/json">
 
@@ -198,7 +199,9 @@
         <kbd>R</kbd><span>Rotate around Z</span>
         <kbd>S</kbd><span>Scale</span>
         <kbd>M</kbd><span>Measure (click two points)</span>
-        <kbd>X / Del</kbd><span>Delete the selected layer or object</span>
+        <kbd>B</kbd><span>Brush faces on a 3D model (Alt rubs out)</span>
+        <kbd>X / Del</kbd><span>Delete the picked faces, layer or object</span>
+        <kbd>Esc</kbd><span>Clear picked faces</span>
         <kbd>Ctrl D</kbd><span>Duplicate</span>
         <kbd>C</kbd><span>Centre the object on the plate</span>
         <kbd>T · ⇧ T</kbd><span>Add text · add text on the selected object</span>
@@ -209,6 +212,7 @@
         <kbd>Ctrl O · Ctrl S · Ctrl E</kbd><span>Open · save project · export 3MF</span>
       </div>
       <p class="note">Click an object to select it, click it again to pick the colour layer under the pointer. Upper layers cut through the ones below, so every spot of the print has exactly one colour.</p>
+      <p class="note">3D models (3MF, STL, OBJ): click once to select, then click again to pick faces by piece, smooth area or colour, or brush them. Picked faces can be painted, made into a part you move, turn and resize, split off, or deleted. Faces you don't touch export exactly as they came in.</p>
     </div>
     <div class="card">
       <p class="note" style="margin:0"><b data-appname>StackLite</b> runs in the browser on a PC or a phone. Built with Three.js (MIT), Clipper by Angus Johnson (Boost licence) and fflate (MIT). The Bambu A1 settings follow HueLite's tested 3MF writer.</p>

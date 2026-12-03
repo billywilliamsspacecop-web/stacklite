@@ -4,6 +4,7 @@
 // exporters write. All sizes are millimetres.
 import * as P from "./clip.js";
 import { nearestFilament, luminance } from "./colors.js";
+import { solveMesh, meshWorldBounds, packMesh, unpackMesh } from "./mesh.js";
 
 export const APP_NAME = "StackLite";
 
@@ -83,6 +84,7 @@ const cache = new WeakMap();
  * its rotate/scale/move). Cached per settings signature.
  */
 export function solveObject(obj, print) {
+  if (obj.kind === "mesh") return solveMesh(obj);
   const sig = JSON.stringify([obj.mirror, obj.knockout, obj.gap, obj.stackMode, obj.base, print,
     obj.layers.map((l) => [l.id, l.visible, l.h, l.z, l.grow, l.edge, l.edgeSize, l.outline, l.color, l.dx, l.dy, l.rot, l.scale, l._v || 0])]);
   const c = cache.get(obj);
@@ -193,6 +195,7 @@ export const touch = (layer) => { layer._v = (layer._v || 0) + 1; };
 
 /** Per-part numbers for the Print tab. */
 export function partStats(part, print) {
+  if (part.kind === "mesh") return { area: part.area, vol: part.vol, grams: (part.vol / 1000) * print.density, thinPct: 0 };
   const a = P.area(part.paths);
   const vol = a * part.h; // mm3 (edges ignored)
   const thin = P.thinArea(part.paths, print.nozzle);
@@ -201,6 +204,7 @@ export function partStats(part, print) {
 
 /** World-space footprint of an object (plate coordinates) for bounds checks. */
 export function worldBounds(obj, solved) {
+  if (obj.kind === "mesh") return meshWorldBounds(obj, solved.mesh);
   const pts = [];
   for (const part of solved.parts) for (const p of part.paths) for (const q of p) pts.push([q.X / P.S, q.Y / P.S]);
   if (!pts.length) return null;
@@ -243,7 +247,10 @@ export function swapPlan(project, { mode = null, ams = 4 } = {}) {
   for (const o of project.objects) {
     if (!o.visible) continue;
     const src = mode && mode !== (o.stackMode || "inlay") ? { ...o, stackMode: mode, knockout: true } : o;
-    for (const p of solveObject(src, pr).parts) parts.push({ hex: p.color.toUpperCase(), z0: p.z0, z1: p.z0 + p.h });
+    for (const p of solveObject(src, pr).parts) {
+      if (p.spans) for (const [z0, z1] of p.spans) parts.push({ hex: p.color.toUpperCase(), z0, z1 });
+      else parts.push({ hex: p.color.toUpperCase(), z0: p.z0, z1: p.z0 + p.h });
+    }
   }
   const maxZ = parts.reduce((m, p) => Math.max(m, p.z1), 0);
   const layers = [];
@@ -283,11 +290,16 @@ export function swapPlan(project, { mode = null, ams = 4 } = {}) {
   return { swaps, layers: layers.length, maxZ, order, loads, conflict, colours: order.length };
 }
 
+/** How an object's weight follows its scale: models scale in Z too. */
+export const massScale = (o) => (o.kind === "mesh" ? o.scale ** 3 : o.scale ** 2);
+export const isMesh = (o) => o && o.kind === "mesh";
+
 // ---- saving ----
-export function serialize(project) {
+/** `inline` writes model data into the text (files); otherwise undo keeps references. */
+export function serialize(project, inline = false) {
   return JSON.stringify({
     ...project,
-    objects: project.objects.map((o) => ({ ...o, src: o.src && o.src.dataURL && o.src.dataURL.length < 2_500_000 ? o.src : o.src ? { ...o.src, dataURL: null } : null,
+    objects: project.objects.map((o) => o.kind === "mesh" ? { ...o, mesh: packMesh(o.mesh, inline) } : ({ ...o, src: o.src && o.src.dataURL && o.src.dataURL.length < 2_500_000 ? o.src : o.src ? { ...o.src, dataURL: null } : null,
       layers: o.layers.map((l) => ({ ...l, paths: P.pack(l.paths), _v: undefined })) })),
   });
 }
@@ -297,6 +309,6 @@ export function deserialize(text) {
   const base = newProject();
   return {
     ...base, ...p, plate: { ...base.plate, ...p.plate }, print: { ...base.print, ...p.print },
-    objects: p.objects.map((o) => ({ ...o, base: { ...newObject("x", [], base.plate).base, ...o.base }, layers: o.layers.map((l) => ({ ...newLayer(), ...l, paths: P.unpack(l.paths || []) })) })),
+    objects: p.objects.map((o) => o.kind === "mesh" ? { ...o, layers: [], base: { ...newObject("x", [], base.plate).base, on: false }, mesh: unpackMesh(o.mesh) } : ({ ...o, base: { ...newObject("x", [], base.plate).base, ...o.base }, layers: o.layers.map((l) => ({ ...newLayer(), ...l, paths: P.unpack(l.paths || []) })) })),
   };
 }

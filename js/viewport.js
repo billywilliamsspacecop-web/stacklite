@@ -6,6 +6,7 @@ import { OrbitControls } from "../vendor/OrbitControls.js";
 import { TransformControls } from "../vendor/TransformControls.js";
 import { partGeometry } from "./geometry.js";
 import { solveObject } from "./model.js";
+import { displayMesh } from "./mesh.js";
 
 THREE.Object3D.DEFAULT_UP.set(0, 0, 1);
 const SEL = new THREE.Color("#f6c99a");
@@ -29,6 +30,8 @@ export class Viewport {
     this.objGroup = new THREE.Group(); this.scene.add(this.objGroup);
     this.helpers = new THREE.Group(); this.scene.add(this.helpers);
     this.items = new Map(); // obj.id -> {group, meshes:[]}
+    this.previewMax = 250000; // models above this many triangles are drawn from a lighter copy
+    this.faceSel = null; // {objId, set: Uint8Array, v}
     this.clipPlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), 1000);
     this.clipZ = null;
 
@@ -49,7 +52,7 @@ export class Viewport {
     this.tc.addEventListener("objectChange", () => {
       const g = this.tcTarget; if (!g) return;
       const o = g.userData.obj;
-      if (this.tc.mode === "scale") { const s = Math.max(0.02, Math.max(g.scale.x, g.scale.y)); g.scale.set(s, s, 1); }
+      if (this.tc.mode === "scale") { const s = Math.max(0.02, Math.max(g.scale.x, g.scale.y)); g.scale.set(s, s, o.kind === "mesh" ? s : 1); }
       g.position.z = 0; g.rotation.x = 0; g.rotation.y = 0;
       o.x = +g.position.x.toFixed(2); o.y = +g.position.y.toFixed(2);
       o.rot = +THREE.MathUtils.radToDeg(g.rotation.z).toFixed(1);
@@ -124,17 +127,19 @@ export class Viewport {
       it.group.visible = o.visible;
       it.group.position.set(o.x, o.y, 0);
       it.group.rotation.set(0, 0, THREE.MathUtils.degToRad(o.rot));
-      it.group.scale.set(o.scale, o.scale, 1);
+      it.group.scale.set(o.scale, o.scale, o.kind === "mesh" ? o.scale : 1);
       const solved = solveObject(o, project.print);
-      if (it.solved !== solved) { this._rebuild(it, solved); it.solved = solved; }
+      if (it.solved !== solved || (o.kind === "mesh" && it.previewMax !== this.previewMax)) { this._rebuild(it, solved, o); it.solved = solved; it.previewMax = this.previewMax; it.selKey = null; }
+      if (o.kind === "mesh") this._meshSelection(it, o);
     }
     for (const [id, it] of this.items) if (!live.has(id)) { this._dispose(it); this.objGroup.remove(it.group); this.items.delete(id); }
     this.select(sel);
     this.dirty();
   }
-  _dispose(it) { for (const m of it.meshes) { m.geometry.dispose(); m.material.dispose(); } it.meshes = []; it.group.clear(); }
-  _rebuild(it, solved) {
+  _dispose(it) { for (const m of it.meshes) { m.geometry.dispose(); for (const mt of [].concat(m.material)) mt.dispose(); } it.meshes = []; it.group.clear(); }
+  _rebuild(it, solved, o) {
     this._dispose(it);
+    if (o && o.kind === "mesh") return this._buildModel(it, solved, o);
     for (const part of solved.parts) {
       const geo = partGeometry(part);
       if (!geo) continue;
@@ -145,11 +150,69 @@ export class Viewport {
       it.group.add(mesh); it.meshes.push(mesh);
     }
   }
+  // ---------- 3D models ----------
+  _buildModel(it, solved, o) {
+    const d = displayMesh(solved.mesh, this.previewMax);
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(d.pos, 3));
+    geo.setIndex(new THREE.BufferAttribute(new Uint32Array(d.tri.length), 1));
+    const clip = this.clipZ != null ? [this.clipPlane] : null;
+    const mats = [];
+    for (const hex of o.mesh.colors) {
+      const c = new THREE.Color(hex);
+      mats.push(new THREE.MeshStandardMaterial({ color: c, roughness: 0.6, metalness: 0, flatShading: true, side: THREE.DoubleSide, clippingPlanes: clip }));
+      mats.push(new THREE.MeshStandardMaterial({ color: c.clone().lerp(SEL, 0.55), emissive: SEL.clone().multiplyScalar(0.28), roughness: 0.5, metalness: 0, flatShading: true, side: THREE.DoubleSide, clippingPlanes: clip }));
+    }
+    const mesh = new THREE.Mesh(geo, mats);
+    mesh.userData.part = solved.parts[0] || { kind: "mesh", layerId: null };
+    mesh.userData.model = { disp: d, bake: solved.mesh, order: new Uint32Array(d.tri.length / 3) };
+    it.group.add(mesh); it.meshes.push(mesh);
+    it.preview = d.preview ? { shown: d.tri.length / 3, full: solved.mesh.tri.length / 3 } : null;
+  }
+  /** Draw selected faces highlighted: the index is sorted by colour and selection, one draw group each. */
+  _meshSelection(it, o) {
+    const mesh = it.meshes[0]; if (!mesh) return;
+    const fs = this.faceSel && this.faceSel.objId === o.id ? this.faceSel : null;
+    const key = fs ? fs.v : 0;
+    if (it.selKey === key) return;
+    it.selKey = key;
+    const { disp: d, bake: b, order } = mesh.userData.model;
+    const nd = d.tri.length / 3, K = o.mesh.colors.length * 2;
+    const keyOf = new Uint16Array(nd), count = new Uint32Array(K + 1);
+    const set = fs && fs.set.length === o.mesh.tcol.length ? fs.set : null;
+    for (let i = 0; i < nd; i++) {
+      const bt = d.rep ? d.rep[i] : i;
+      const orig = b.src ? b.src[bt] : bt;
+      const k = Math.min(K - 1, d.tcol[i] * 2 + (set && set[orig] ? 1 : 0));
+      keyOf[i] = k; count[k + 1]++;
+    }
+    for (let k = 0; k < K; k++) count[k + 1] += count[k];
+    const index = mesh.geometry.index.array, next = count.slice(0, K);
+    for (let i = 0; i < nd; i++) {
+      const j = next[keyOf[i]]++;
+      order[j] = i;
+      index[3 * j] = d.tri[3 * i]; index[3 * j + 1] = d.tri[3 * i + 1]; index[3 * j + 2] = d.tri[3 * i + 2];
+    }
+    mesh.geometry.index.needsUpdate = true;
+    mesh.geometry.clearGroups();
+    for (let k = 0; k < K; k++) if (count[k + 1] > count[k]) mesh.geometry.addGroup(count[k] * 3, (count[k + 1] - count[k]) * 3, k);
+    this.dirty();
+  }
+  setFaceSelection(fs) { this.faceSel = fs; for (const it of this.items.values()) { const o = it.group.userData.obj; if (o && o.kind === "mesh") this._meshSelection(it, o); } }
+  /** The original triangle under a ray hit on a model. */
+  _hitTriangle(hit) {
+    const md = hit.object.userData.model; if (!md || hit.faceIndex == null) return -1;
+    const di = md.order[hit.faceIndex];
+    const bt = md.disp.rep ? md.disp.rep[di] : di;
+    return md.bake.src ? md.bake.src[bt] : bt;
+  }
+  previewInfo(objId) { return this.items.get(objId)?.preview || null; }
+
   updateObjectTransform(o) {
     const it = this.items.get(o.id); if (!it) return;
     it.group.position.set(o.x, o.y, 0);
     it.group.rotation.set(0, 0, THREE.MathUtils.degToRad(o.rot));
-    it.group.scale.set(o.scale, o.scale, 1);
+    it.group.scale.set(o.scale, o.scale, o.kind === "mesh" ? o.scale : 1);
     this._refreshSelBox(); this.dirty();
   }
 
@@ -158,6 +221,7 @@ export class Viewport {
     this.sel = sel || {};
     this.helpers.clear();
     for (const it of this.items.values()) for (const m of it.meshes) {
+      if (m.userData.model) continue;
       const on = m.userData.part.layerId && m.userData.part.layerId === this.sel.layerId && it.group.userData.obj.id === this.sel.objId;
       m.material.emissive = on ? SEL.clone().multiplyScalar(0.18) : new THREE.Color(0);
       if (on) {
@@ -180,7 +244,7 @@ export class Viewport {
       this.helpers.add(this.selBox);
     }
   }
-  setTool(tool) { this.tool = tool; if (tool !== "measure") this.clearMeasure(); this._applyTool(); }
+  setTool(tool) { this.tool = tool; if (tool !== "measure") this.clearMeasure(); this.controls.enableRotate = tool !== "brush"; this._applyTool(); }
   _applyTool() {
     const t = this.tool;
     const g = this.tcTarget;
@@ -194,12 +258,29 @@ export class Viewport {
 
   _bindPointer() {
     const el = this.renderer.domElement;
-    let down = null;
-    el.addEventListener("pointerdown", (e) => { down = { x: e.clientX, y: e.clientY, t: performance.now() }; });
+    let down = null, brushing = false, brushQueued = null;
+    const brushAt = (e, first) => {
+      const hit = this._pick(e);
+      const o = hit && hit.object.parent.userData.obj;
+      if (!o || o.id !== this.sel.objId || o.kind !== "mesh") return;
+      const p = hit.object.parent.worldToLocal(hit.point.clone());
+      this.hooks.onBrush?.({ objId: o.id, point: p, first, erase: e.altKey || e.ctrlKey || e.button === 2 });
+    };
+    el.addEventListener("pointerdown", (e) => {
+      down = { x: e.clientX, y: e.clientY, t: performance.now() };
+      if (this.tool === "brush" && e.button === 0) { brushing = true; brushAt(e, true); }
+    });
+    el.addEventListener("pointermove", (e) => {
+      if (!brushing) return;
+      if (brushQueued) { brushQueued = e; return; }
+      brushQueued = e;
+      requestAnimationFrame(() => { const ev = brushQueued; brushQueued = null; if (brushing && ev) brushAt(ev, false); });
+    });
     el.addEventListener("pointerup", (e) => {
       if (!down) return;
       const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y);
       down = null;
+      if (brushing) { brushing = false; this.hooks.onBrushEnd?.(); return; }
       if (moved > 5 || this.tc.dragging) return;
       if (this.tool === "measure") return this._measureClick(e);
       const hit = this._pick(e);
@@ -207,6 +288,10 @@ export class Viewport {
         const o = hit.object.parent.userData.obj;
         const part = hit.object.userData.part;
         const sameObj = this.sel.objId === o.id;
+        if (sameObj && o.kind === "mesh") {
+          const tri = this._hitTriangle(hit);
+          if (tri >= 0) return this.hooks.onMeshPick?.({ objId: o.id, tri, point: hit.object.parent.worldToLocal(hit.point.clone()), add: e.shiftKey, remove: e.altKey || e.ctrlKey || e.metaKey });
+        }
         // first click picks the object, the next picks the layer under the pointer
         this.hooks.onPick?.({ objId: o.id, layerId: sameObj && part.layerId ? part.layerId : (sameObj ? null : null), part });
       } else this.hooks.onPick?.(null);
@@ -270,7 +355,7 @@ export class Viewport {
     this.clipZ = z;
     this.clipPlane.constant = z == null ? 1e6 : z;
     this.renderer.localClippingEnabled = z != null;
-    for (const it of this.items.values()) for (const m of it.meshes) { m.material.clippingPlanes = z != null ? [this.clipPlane] : null; m.material.needsUpdate = true; }
+    for (const it of this.items.values()) for (const m of it.meshes) for (const mt of [].concat(m.material)) { mt.clippingPlanes = z != null ? [this.clipPlane] : null; mt.needsUpdate = true; }
     this.dirty();
   }
 

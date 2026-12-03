@@ -2,7 +2,9 @@
 // autosave and the import / export flows. The name lives in APP_NAME only.
 import * as P from "./clip.js";
 import { APP_NAME, PLATES, newProject, newObject, newLayer, newId, applyStackStyle, solveObject, partStats, worldBounds,
-  slotsFor, serialize, deserialize, touch, snapper, swapPlan, isBands, movedPaths } from "./model.js";
+  slotsFor, serialize, deserialize, touch, snapper, swapPlan, isBands, movedPaths, massScale, isMesh } from "./model.js";
+import { readModel, selectFrom, selectColour, selectFacing, growSet, brushPick, attached, averageNormal, rotateGeo, subMesh,
+  compactColours, settle, boxOf, pruneBlobs, liveArrays } from "./mesh.js";
 import { FILAMENTS, nearestFilament, parsePalette, hexDelta, luminance } from "./colors.js";
 import { fileToImage, imageToLayers, svgToLayers } from "./trace.js";
 import { Viewport } from "./viewport.js";
@@ -37,7 +39,7 @@ $$("[data-appname]").forEach((e) => (e.textContent = APP_NAME));
 }
 
 // ---------------- settings ----------------
-const DEFAULTS = { plate: "a1", importWidth: 100, colors: "auto", maxColors: 4, stack: "bands", style: "stepped", autosave: true, base: true };
+const DEFAULTS = { plate: "a1", importWidth: 100, colors: "auto", maxColors: 4, stack: "bands", style: "stepped", autosave: true, base: true, preview: 250000 };
 let settings = { ...DEFAULTS, ...store.get("stacklite.settings", {}) };
 const saveSettings = () => store.set("stacklite.settings", settings);
 
@@ -51,6 +53,38 @@ let expanded = new Set();
 const undoStack = [], redoStack = [];
 const curObj = () => project.objects.find((o) => o.id === sel.objId) || null;
 const curLayer = () => { const o = curObj(); return o ? o.layers.find((l) => l.id === sel.layerId) || null : null; };
+const curGroup = () => { const o = curObj(); return isMesh(o) ? o.mesh.groups.find((g) => g.id === sel.layerId) || null : null; };
+
+// ---------------- faces picked on a 3D model ----------------
+let fsel = null; // {objId, set: Uint8Array over the model's triangles, n, v}
+let fselV = 0;
+const mopts = { mode: "piece", angle: 30, brush: 4, how: "replace" };
+function faceSet(o) {
+  if (!fsel || fsel.objId !== o.id || fsel.set.length !== o.mesh.tcol.length) fsel = { objId: o.id, set: new Uint8Array(o.mesh.tcol.length), n: 0, v: ++fselV };
+  return fsel;
+}
+function setFaces(o, tris, how = "replace") {
+  const f = faceSet(o);
+  if (how === "replace") f.set.fill(0);
+  const val = how === "remove" ? 0 : 1;
+  for (const t of tris) f.set[t] = val;
+  recountFaces();
+}
+function recountFaces() {
+  if (!fsel) return;
+  let n = 0; for (let i = 0; i < fsel.set.length; i++) n += fsel.set[i];
+  fsel.n = n; fsel.v = ++fselV;
+  view.setFaceSelection(fsel);
+}
+function clearFaces() { fsel = null; view.setFaceSelection(null); }
+const facesOf = (o) => fsel && o && fsel.objId === o.id && fsel.set.length === o.mesh.tcol.length ? fsel : null;
+function selectedTris(o) {
+  const f = facesOf(o); if (!f || !f.n) return new Uint32Array(0);
+  const out = new Uint32Array(f.n); let k = 0;
+  for (let t = 0; t < f.set.length; t++) if (f.set[t]) out[k++] = t;
+  return out;
+}
+const kTris = (n) => (n >= 1e6 ? `${r2(n / 1e6)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : `${n}`);
 
 function applyPlatePreset(key) {
   const p = PLATES[key] || PLATES.a1;
@@ -69,6 +103,23 @@ const view = new Viewport($("#view"), {
     }
     refresh({ props: true });
   },
+  onMeshPick(h) {
+    const o = project.objects.find((x) => x.id === h.objId); if (!isMesh(o)) return;
+    const tris = mopts.mode === "face" ? [h.tri] : selectFrom(o.mesh, h.tri, mopts.mode === "brush" ? "piece" : mopts.mode, mopts.angle);
+    const already = facesOf(o)?.set[h.tri];
+    setFaces(o, tris, h.remove ? "remove" : h.add ? "add" : mopts.how);
+    if (!h.add && !h.remove && already && fsel.n === tris.length && sel.layerId) sel.layerId = null;
+    if (ptab !== "colors") ptab = "object";
+    sel = { objId: o.id, layerId: null };
+    refresh({ props: true });
+    status(`${fsel.n.toLocaleString()} face${fsel.n === 1 ? "" : "s"} selected.${mopts.how === "replace" ? " Shift-click adds, Alt-click removes." : ""}`);
+  },
+  onBrush(b) {
+    const o = project.objects.find((x) => x.id === b.objId); if (!isMesh(o)) return;
+    const tris = brushPick(o, b.point, Math.max(0.2, mopts.brush) / (o.scale || 1));
+    setFaces(o, tris, b.erase || mopts.how === "remove" ? "remove" : "add");
+  },
+  onBrushEnd() { if (fsel) { ptab = ptab === "colors" ? ptab : "object"; renderProps(); status(`${fsel.n.toLocaleString()} faces selected`); } },
   onTransforming(o) { liveTransformFields(o); hud(); },
   onTransformed() { commit(); checkPlate(); },
   onMeasure(m) {
@@ -86,13 +137,16 @@ const view = new Viewport($("#view"), {
   onView() {},
 });
 view.setPlate(project.plate);
+view.previewMax = settings.preview || 0;
 view.frame();
 
 // ---------------- history and saving ----------------
 let saveTimer = null;
 function snapshot() { return serialize(project); }
+let commits = 0;
 function commit(label) {
   undoStack.push(snapshot());
+  if (++commits % 25 === 0) pruneBlobs([...undoStack, ...redoStack], liveArrays(project));
   if (undoStack.length > 60) undoStack.shift();
   redoStack.length = 0;
   scheduleSave();
@@ -103,6 +157,7 @@ function restore(str) {
   project = deserialize(str);
   if (!curObj()) sel = { objId: null, layerId: null };
   else sel = keep;
+  if (fsel && !facesOf(project.objects.find((o) => o.id === fsel.objId && isMesh(o)))) clearFaces();
   view.setPlate(project.plate);
   refresh({ props: true });
 }
@@ -116,20 +171,27 @@ function redo() {
   if (!redoStack.length) return toast("Nothing to redo");
   const s = redoStack.pop(); undoStack.push(s); restore(s); scheduleSave(); status("Redo");
 }
+let saveWarned = false;
+const saveSkipped = (what) => { if (!saveWarned) { saveWarned = true; toast(`Autosave is off for this ${what}: it's too big for browser storage. Use File › Save project.`, 6000); } };
 function scheduleSave() {
   if (!settings.autosave) return;
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
     if (!project.objects.length) return;
-    const s = undoStack[undoStack.length - 1] || snapshot();
+    // models are saved with their data written out; big ones don't fit browser storage
+    const tris = project.objects.reduce((n, o) => n + (isMesh(o) ? o.mesh.tcol.length : 0), 0);
+    if (tris > 120000) { saveSkipped("model"); return; }
+    const s = tris ? serialize(project, true) : undoStack[undoStack.length - 1] || snapshot();
     if (s.length > 4_500_000 || !store.set("stacklite.autosave", { at: Date.now(), name: project.name, data: s })) {
-      status("Autosave skipped: this project is too big for browser storage. Use File › Save project.");
+      saveSkipped("project");
     }
   }, 900);
 }
 
 // ---------------- refresh ----------------
 function refresh({ props = false } = {}) {
+  if (fsel && !facesOf(project.objects.find((o) => o.id === fsel.objId && isMesh(o)))) fsel = null;
+  view.faceSel = fsel;
   view.sync(project, sel);
   outliner();
   if (props) renderProps();
@@ -147,6 +209,7 @@ function hud() {
   if (o) {
     const wb = worldBounds(o, solveObject(o, project.print));
     if (wb) s += `<br><b>${esc(o.name)}</b> ${r2(wb.x1 - wb.x0)} × ${r2(wb.y1 - wb.y0)} × ${r2(wb.z1)} mm`;
+    if (isMesh(o)) { const pv = view.previewInfo(o.id); s += `<br>${kTris(o.mesh.tcol.length)} triangles${pv ? ` · preview ${kTris(pv.shown)}` : ""}${facesOf(o)?.n ? ` · <b>${facesOf(o).n.toLocaleString()}</b> picked` : ""}`; }
     const l = curLayer();
     if (l) s += `<br>Layer <b>${esc(l.name)}</b>`;
   }
@@ -160,7 +223,7 @@ function checkPlate() {
     if (!o.visible) continue;
     const wb = worldBounds(o, solveObject(o, project.print));
     if (!wb) continue;
-    if (wb.x0 < -0.01 || wb.y0 < -0.01 || wb.x1 > w + 0.01 || wb.y1 > d + 0.01 || wb.z1 > h) bad.push(o.name);
+    if (wb.x0 < -0.01 || wb.y0 < -0.01 || wb.x1 > w + 0.01 || wb.y1 > d + 0.01 || wb.z1 > h || wb.zmin < -0.01) bad.push(o.name);
   }
   plateBad = bad.length > 0;
   view.setPlateWarning(plateBad);
@@ -169,7 +232,7 @@ function checkPlate() {
 function stats() {
   const { slots } = slotsFor(project);
   let g = 0;
-  for (const o of project.objects) if (o.visible) for (const p of solveObject(o, project.print).parts) g += partStats(p, project.print).grams * o.scale * o.scale;
+  for (const o of project.objects) if (o.visible) for (const p of solveObject(o, project.print).parts) g += partStats(p, project.print).grams * massScale(o);
   const sw = project.objects.length ? swapPlan(project).swaps : 0;
   $("#status-stats").innerHTML = project.objects.length ? `<b>${slots.length}</b> colour${slots.length === 1 ? "" : "s"} · <b>${sw}</b> swap${sw === 1 ? "" : "s"} · ≈<b>${g.toFixed(1)}</b> g` : "";
 }
@@ -186,8 +249,14 @@ function outliner() {
   for (const o of project.objects) {
     const open = expanded.has(o.id);
     const isSel = sel.objId === o.id && !sel.layerId;
-    rows.push(`<div class="ol-row obj${isSel ? " sel" : ""}" data-obj="${o.id}"><span class="tw" data-act="twisty">${open ? "▾" : "▸"}</span><span class="nm">${esc(o.name)}</span><span class="meta">${o.layers.length}</span><button class="eye${o.visible ? "" : " off"}" data-act="eye" title="Show or hide">◉</button></div>`);
+    rows.push(`<div class="ol-row obj${isSel ? " sel" : ""}" data-obj="${o.id}"><span class="tw" data-act="twisty">${open ? "▾" : "▸"}</span><span class="nm">${esc(o.name)}</span><span class="meta">${isMesh(o) ? kTris(o.mesh.tcol.length) + " ▲" : o.layers.length}</span><button class="eye${o.visible ? "" : " off"}" data-act="eye" title="Show or hide">◉</button></div>`);
     if (!open) continue;
+    if (isMesh(o)) {
+      for (const g of o.mesh.groups.slice().reverse()) rows.push(`<div class="ol-row layer${sel.layerId === g.id ? " sel" : ""}" data-obj="${o.id}" data-layer="${g.id}"><span class="sw" style="background:transparent;border:1px dashed #a9a99a"></span><span class="nm">${esc(g.name)}</span><span class="meta">${kTris(g.tris.length)}</span><button class="eye${g.visible !== false ? "" : " off"}" data-act="eye" title="Show or hide">◉</button></div>`);
+      const area = solveObject(o, project.print).mesh.area;
+      o.mesh.colors.forEach((hex, i) => { if (area[i] > 0) rows.push(`<div class="ol-row layer" data-obj="${o.id}" data-mcol="${i}" title="Select every face of this colour"><span class="sw" style="background:${esc(hex)}"></span><span class="nm">${esc(nearestFilament(hex).name)}</span><span class="meta">${esc(hex)}</span><span class="eye"></span></div>`); });
+      continue;
+    }
     const solved = solveObject(o, project.print);
     for (let i = o.layers.length - 1; i >= 0; i--) {
       const l = o.layers[i];
@@ -205,12 +274,21 @@ $("#outliner").addEventListener("click", (e) => {
   const act = e.target.closest("[data-act]")?.dataset.act;
   if (act === "twisty") { expanded.has(o.id) ? expanded.delete(o.id) : expanded.add(o.id); outliner(); return; }
   if (act === "eye") {
+    const g = row.dataset.layer && isMesh(o) && o.mesh.groups.find((x) => x.id === row.dataset.layer);
+    if (g) { g.visible = g.visible === false; commit(); refresh({ props: true }); return; }
     const l = row.dataset.layer && o.layers.find((x) => x.id === row.dataset.layer);
     if (l) l.visible = !l.visible; else o.visible = !o.visible;
     commit(); refresh({ props: true }); return;
   }
+  if (row.dataset.mcol != null) {
+    sel = { objId: o.id, layerId: null }; ptab = "object";
+    setFaces(o, selectColour(o.mesh, +row.dataset.mcol));
+    expanded.add(o.id); refresh({ props: true }); mobileSheet("props"); return;
+  }
+  if (sel.objId !== o.id) clearFaces();
   sel = { objId: o.id, layerId: row.dataset.layer || null };
   if (row.dataset.layer) ptab = "layer"; else ptab = ptab === "layer" ? "object" : ptab;
+  const g = curGroup(); if (g) setFaces(o, g.tris);
   if (row.dataset.base) { ptab = "object"; setTimeout(() => $("#sect-base")?.scrollIntoView({ block: "start" }), 0); }
   expanded.add(o.id);
   refresh({ props: true });
@@ -235,14 +313,15 @@ function renderProps() {
   const o = curObj();
   const scrollTop = el.scrollTop;
   let html = "";
-  if (ptab === "object") html = o ? objectProps(o) : noSel();
+  if (isMesh(o) && (ptab === "object" || ptab === "layer")) html = curGroup() && ptab === "layer" ? partProps(o, curGroup()) : modelProps(o);
+  else if (ptab === "object") html = o ? objectProps(o) : noSel();
   else if (ptab === "layer") html = curLayer() ? layerProps(o, curLayer()) : o ? `<div class="sect"><p class="note">Pick a layer in the outliner, or click the object again in the view to pick the layer under the pointer.</p></div>${layerList(o)}` : noSel();
   else if (ptab === "colors") html = colorProps(o);
   else if (ptab === "print") html = printProps();
   el.innerHTML = html;
   el.scrollTop = scrollTop;
 }
-const noSel = () => sect("NOTHING SELECTED", `<p class="note">Import a logo or icon (PNG, JPG, WebP or SVG) and it is split by colour into layers you can lift, shape and print. Or add a shape from the Add menu.</p><div class="btns"><button class="btn primary" data-act="open">Import image or SVG</button><button class="btn" data-act="sample">Sample logo</button></div>`);
+const noSel = () => sect("NOTHING SELECTED", `<p class="note">Import a logo or icon (PNG, JPG, WebP or SVG) and it is split by colour into layers you can lift, shape and print. Import a 3D model (3MF, STL or OBJ) and it keeps every triangle, with its colours, to pick apart and repaint. Or add a shape from the Add menu.</p><div class="btns"><button class="btn primary" data-act="open">Import a file</button><button class="btn" data-act="sample">Sample logo</button></div>`);
 
 function objectProps(o) {
   const solved = solveObject(o, project.print);
@@ -321,6 +400,143 @@ function pieceProps(o, l) {
     `<div class="btns">${n > 1 ? `<button class="btn primary" data-act="layer-split">Split into ${n} pieces</button>` : ""}${moved ? `<button class="btn" data-act="layer-move-reset">Reset move</button>` : ""}<button class="btn" data-act="layer-join" title="Join neighbouring pieces of this colour back into one layer">Join pieces</button></div>`);
 }
 
+// ---------------- 3D model panels ----------------
+function modelProps(o) {
+  const solved = solveObject(o, project.print);
+  const wb = worldBounds(o, solved), b = solved.bounds, m = o.mesh;
+  const f = facesOf(o), n = f ? f.n : 0;
+  const pv = view.previewInfo(o.id);
+  const deleted = m.tdel ? m.tdel.reduce((a, v) => a + v, 0) : 0;
+  const one = { ...project, objects: [o] };
+  const plan = swapPlan(one);
+  const palette = [...new Set(m.colors.map((c) => c.toUpperCase()))];
+  let html = sect("MODEL", row("Name", `<input class="txt" data-bind="obj.name" value="${esc(o.name)}">`) +
+      row("Position X", num("obj.x", r2(o.x))) + row("Position Y", num("obj.y", r2(o.y))) +
+      row("Rotation", num("obj.rot", r2(o.rot), { step: 5, unit: "°" })) +
+      row("Width", num("size.w", r2(b.w * o.scale), { step: 1, min: 0.1 })) +
+      row("Depth", num("size.h", r2(b.h * o.scale), { step: 1, min: 0.1 })) +
+      row("Height", num("size.d", r2(b.d * o.scale), { step: 1, min: 0.1 }), "Sizes change together, so the model keeps its shape") +
+      row("Scale", num("obj.scalePct", r2(o.scale * 100), { step: 5, min: 1, unit: "%" })) +
+      row("", chk("obj.mirror", o.mirror, "Mirror left to right")) +
+      `<p class="note">${m.tcol.length.toLocaleString()} triangles${m.info?.format ? ` from ${esc(m.info.format)}` : ""}, ${palette.length} colour${palette.length === 1 ? "" : "s"}, about <b>${plan.swaps}</b> filament swap${plan.swaps === 1 ? "" : "s"}.` +
+      (pv ? ` The view shows a lighter copy (${kTris(pv.shown)} triangles); export keeps all ${kTris(pv.full)}.` : " Export keeps every triangle.") + `</p>` +
+      (wb && wb.zmin < -0.01 ? `<p class="note bad">A moved part goes ${r2(-wb.zmin)} mm below the plate.</p>` : "") +
+      `<div class="btns"><button class="btn" data-act="center">Centre</button><button class="btn" data-act="fit">Fit to plate</button><button class="btn" data-act="duplicate">Duplicate</button><button class="btn danger" data-act="delete-obj">Delete</button></div>`) +
+    sect("LAY IT ON THE PLATE", `<div class="btns"><button class="btn" data-act="model-turn-x">Tip forward 90°</button><button class="btn" data-act="model-turn-y">Roll sideways 90°</button>${n ? `<button class="btn primary" data-act="faces-floor" title="Turn the model so the picked faces sit flat on the plate">Picked faces down</button>` : ""}</div><p class="note">Pick a flat face and press “Picked faces down” to stand the model on it.</p>`) +
+    sect("PICK FACES", row("Click picks", seg("mopt.mode", mopts.mode, [["piece", "Piece"], ["smooth", "Smooth area"], ["colour", "Colour"], ["face", "One face"], ["brush", "Brush"]])) +
+      row("Each click", seg("mopt.how", mopts.how, [["replace", "New pick"], ["add", "Adds"], ["remove", "Takes away"]]), "Shift and Alt do the same with a mouse") +
+      (mopts.mode === "smooth" ? row("Edge angle", `<input type="range" data-bind="mopt.angle" min="5" max="80" step="5" value="${mopts.angle}"><span class="unit">${mopts.angle}°</span>`, "A smooth area stops where the surface bends more than this") : "") +
+      (mopts.mode === "brush" ? row("Brush size", `<input type="range" data-bind="mopt.brush" min="0.5" max="30" step="0.5" value="${mopts.brush}"><span class="unit">${mopts.brush} mm</span>`) : "") +
+      `<p class="note">${{ piece: "Click a part of the model to pick everything joined to it.", smooth: "Click to pick the surface around that point, up to sharp edges.", colour: "Click to pick the joined area of that colour.", face: "Click to pick single triangles.", brush: "Drag over the model to paint a selection. Alt-drag rubs it out. Right-drag pans." }[mopts.mode]} Shift adds, Alt removes; on a touchscreen use “Each click”.</p>` +
+      `<div class="btns"><button class="btn" data-act="faces-up" title="Faces that point up, like tops and lettering">Tops</button><button class="btn" data-act="faces-grow">Grow</button><button class="btn" data-act="faces-invert">Invert</button><button class="btn" data-act="faces-all">All</button>${n ? `<button class="btn" data-act="faces-none">Clear</button>` : ""}</div>`);
+  if (n) {
+    const own = m.colors.map((hex, i) => [hex, i]).filter(([hex], i, a) => a.findIndex(([h]) => h.toUpperCase() === hex.toUpperCase()) === i);
+    html += sect(`PICKED · ${n.toLocaleString()} FACE${n === 1 ? "" : "S"}`,
+      row("Paint", `<input type="color" data-paint-pick="1" value="#ffffff">`, "Any colour") +
+      `<div class="swatches">${own.map(([hex]) => `<button title="${esc(nearestFilament(hex).name)} (on this model)" data-paint="${esc(hex)}" style="background:${esc(hex)};outline:2px solid #f6c99a55"></button>`).join("")}${FILAMENTS.map((x) => `<button title="${esc(x.name)}" data-paint="${x.hex}" style="background:${x.hex}"></button>`).join("")}</div>` +
+      `<div class="btns"><button class="btn primary" data-act="faces-group" title="Make these faces a part you can move, turn and resize">Make a part</button><button class="btn" data-act="faces-split" title="Take these faces out as their own object on the plate">Split off</button><button class="btn danger" data-act="faces-delete">Delete faces</button></div>`);
+  }
+  html += sect("PARTS", (m.groups.length ? m.groups.slice().reverse().map((g) => `<div class="ol-row layer${sel.layerId === g.id ? " sel" : ""}" data-pick-group="${g.id}" style="padding-left:8px"><span class="sw" style="background:transparent;border:1px dashed #a9a99a"></span><span class="nm">${esc(g.name)}</span><span class="meta">${kTris(g.tris.length)}</span></div>`).join("") : `<p class="note">No parts yet. Pick faces, then “Make a part” to move, turn or resize them on their own, like the pieces of a logo.</p>`) +
+    (deleted ? `<p class="note">${deleted.toLocaleString()} faces deleted.</p><div class="btns"><button class="btn" data-act="faces-restore">Bring deleted faces back</button></div>` : ""));
+  return html;
+}
+
+function partProps(o, g) {
+  const moved = (+g.dx || 0) || (+g.dy || 0) || (+g.dz || 0) || (+g.rot || 0) || (g.scale && +g.scale !== 1);
+  const joined = attached(o.mesh, g.tris);
+  return sect("PART", row("Name", `<input class="txt" data-bind="group.name" value="${esc(g.name)}">`) +
+      row("", chk("group.visible", g.visible !== false, "Visible and printed")) +
+      `<p class="note">${g.tris.length.toLocaleString()} faces.</p>`) +
+    sect("MOVE THIS PART", row("Shift X", num("group.dx", r2(g.dx || 0), { step: 0.5 })) + row("Shift Y", num("group.dy", r2(g.dy || 0), { step: 0.5 })) +
+      row("Lift", num("group.dz", r2(g.dz || 0), { step: 0.2 })) +
+      row("Turn", num("group.rot", r2(g.rot || 0), { step: 5, unit: "°" })) + row("Size", num("group.scalePct", r2((g.scale || 1) * 100), { step: 5, min: 5, unit: "%" })) +
+      (joined ? `<p class="note warn">This part is joined to the rest of the model, so moving it opens a gap where it was. Parts picked with “Piece” come away cleanly.</p>` : `<p class="note">This part is a separate piece, so it moves cleanly.</p>`) +
+      `<div class="btns">${moved ? `<button class="btn" data-act="part-reset">Reset move</button>` : ""}<button class="btn" data-act="part-select">Pick its faces</button></div>`) +
+    sect("PART TOOLS", `<div class="btns"><button class="btn" data-act="part-split" title="Take this part out as its own object on the plate">Split off</button><button class="btn" data-act="part-ungroup" title="Put these faces back into the model">Ungroup</button><button class="btn danger" data-act="part-delete">Delete part</button></div>`) +
+    `<div class="btns" style="padding:0 12px 12px"><button class="btn" data-act="model-back">Back to the model</button></div>`;
+}
+
+function meshColorProps(o) {
+  const m = o.mesh, area = solveObject(o, project.print).mesh.area;
+  const total = area.reduce((a, v) => a + v, 0) || 1;
+  return sect("COLOURS ON " + esc(o.name.toUpperCase()), m.colors.map((hex, i) => area[i] > 0 ? row(`<span class="sw" style="display:inline-block;width:12px;height:12px;vertical-align:-1px;background:${esc(hex)}"></span> ${Math.max(1, Math.round((area[i] / total) * 100))}%`,
+    `<input type="color" data-mcolor="${i}" value="${esc(hex.toLowerCase())}"><span class="unit">${esc(nearestFilament(hex).name)}</span><button class="btn" data-mcol-pick="${i}" style="margin-left:auto">Pick</button>`) : "").join("") +
+    `<p class="note">Change a colour here to repaint every face that uses it. “Pick” selects those faces so you can paint or move just them.</p>`);
+}
+
+// changes to a model, each kept as one undo step
+function paintFaces(o, hex) {
+  const tris = selectedTris(o); if (!tris.length) return;
+  const m = o.mesh;
+  hex = hex.toUpperCase();
+  let idx = m.colors.findIndex((c) => c.toUpperCase() === hex);
+  const colors = m.colors.slice();
+  if (idx < 0) { if (colors.length >= 64) return toast("This model has the most colours it can hold. Fit colours first."); idx = colors.length; colors.push(hex); }
+  const tcol = m.tcol.slice();
+  for (const t of tris) tcol[t] = idx;
+  o.mesh = compactColours({ ...m, colors, tcol });
+  commit(`Painted ${tris.length.toLocaleString()} faces ${nearestFilament(hex).name}`);
+  refresh({ props: true });
+}
+function dropFromGroups(m, inSet) {
+  m.groups = m.groups.map((g) => {
+    if (!g.tris.some((t) => inSet[t])) return g;
+    const rest = g.tris.filter((t) => !inSet[t]);
+    return rest.length ? { ...g, tris: rest } : null;
+  }).filter(Boolean);
+}
+function deleteFaces(o, tris) {
+  const m = o.mesh;
+  const tdel = m.tdel ? m.tdel.slice() : new Uint8Array(m.tcol.length);
+  for (const t of tris) tdel[t] = 1;
+  if (tdel.every(Boolean)) return ACTIONS["delete-obj"]();
+  const inSet = new Uint8Array(m.tcol.length); for (const t of tris) inSet[t] = 1;
+  dropFromGroups(m, inSet);
+  m.tdel = tdel;
+}
+function splitOff(o, tris, name) {
+  const m = o.mesh;
+  const sub = subMesh(m, tris);
+  const b = boxOf(sub.geo.pos);
+  const cx = (b[0] + b[3]) / 2 * (o.mirror ? -1 : 1), cy = (b[1] + b[4]) / 2;
+  const c = Math.cos((o.rot * Math.PI) / 180), s = Math.sin((o.rot * Math.PI) / 180);
+  const piece = newObject(name, [], project.plate, { kind: "mesh", stackMode: "mesh" });
+  Object.assign(piece, { layers: [], x: r2(o.x + (cx * c - cy * s) * o.scale), y: r2(o.y + (cx * s + cy * c) * o.scale), rot: o.rot, scale: o.scale, mirror: o.mirror });
+  piece.base.on = false;
+  piece.mesh = { geo: { pos: settle(sub.geo.pos), tri: sub.geo.tri }, colors: sub.colors, tcol: sub.tcol, tdel: null, groups: [], info: { ...m.info } };
+  deleteFaces(o, tris);
+  project.objects.push(piece);
+  return piece;
+}
+function newModelObject(name, data) {
+  const o = newObject(name, [], project.plate, { kind: "mesh", stackMode: "mesh" });
+  o.layers = []; o.base.on = false;
+  o.mesh = { geo: data.geo, colors: data.colors, tcol: data.tcol, tdel: null, groups: [], info: data.info || {} };
+  return o;
+}
+async function importModel(file, all) {
+  busy("Reading the model…");
+  await new Promise((r) => setTimeout(r, 30));
+  const data = await readModel(file, all);
+  const name = file.name.replace(/\.[^.]+$/, "") || "Model";
+  const o = newModelObject(name, data);
+  busy("Drawing it…");
+  await new Promise((r) => setTimeout(r, 20));
+  addImported(o);
+  clearFaces();
+  const b = solveObject(o, project.print).bounds;
+  const big = b.w > project.plate.w || b.h > project.plate.d || b.d > project.plate.h;
+  const tiny = Math.max(b.w, b.h, b.d) < 2;
+  const pv = view.previewInfo(o.id);
+  const cols = new Set(o.mesh.colors.map((c) => c.toUpperCase())).size;
+  status(`${name}: ${data.info.triangles.toLocaleString()} triangles, ${cols} colour${cols === 1 ? "" : "s"} (${data.info.format})${pv ? `, shown as a lighter ${kTris(pv.shown)} preview` : ""}. Click it again to pick faces.`);
+  if (big) toast(`It's ${r2(b.w)} × ${r2(b.h)} × ${r2(b.d)} mm, bigger than the plate. Object › Fit to plate shrinks it.`, 6000);
+  else if (tiny) toast(`It's only ${r2(Math.max(b.w, b.h, b.d))} mm across; it may be in metres or inches. Set Scale to fix it.`, 6000);
+  else if (data.info.note) toast(data.info.note, 5000);
+  const lim = settings.maxColors;
+  if (lim && cols > lim) toast(`${cols} colours, more than ${lim} slots. Colours › Fit to ${lim} colours merges the closest.`, 6000);
+}
+
 function textProps(o, l) {
   const t = l.text;
   const custom = Object.entries(project.fonts || {});
@@ -353,6 +569,7 @@ function colorProps(o) {
       `<div class="btns"><button class="btn" data-act="snap-all">Snap all to filaments</button>${slots.length > 4 ? `<button class="btn primary" data-act="fit-colours">Fit to 4 colours</button>` : ""}</div>`;
   })());
   if (!o) return html + sect("IMPORT", `<p class="note">Select an imported object to change how its colours were split.</p>`);
+  if (isMesh(o)) return html + meshColorProps(o);
   html += sect("SPLIT " + esc(o.name.toUpperCase()), (src ? "" : `<p class="note">This object wasn't imported from a picture, so it can't be re-split. Its layers can still be recoloured one by one.</p>`) +
     (src && src.kind === "image" ? row("Colours", `<select data-imp="colors">${["auto", 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 16].map((n) => `<option value="${n}" ${String(opts.colors) === String(n) ? "selected" : ""}>${n === "auto" ? "Auto" : n}</option>`).join("")}</select>`, "How many colours to split the picture into") +
       row("Limit", `<select data-imp="maxColors">${[[4, "4 (one AMS lite)"], [8, "8"], [16, "16"], [0, "No limit"]].map(([v, l]) => `<option value="${v}" ${(opts.maxColors ?? settings.maxColors) === v ? "selected" : ""}>${l}</option>`).join("")}</select>`, "Auto never finds more colours than this") +
@@ -380,7 +597,7 @@ function printProps() {
   let maxZ = 0;
   for (const o of project.objects) if (o.visible) for (const p of solveObject(o, pr).parts) {
     const s = partStats(p, pr);
-    per[slotOf(p.color) - 1] += s.grams * o.scale * o.scale;
+    per[slotOf(p.color) - 1] += s.grams * massScale(o);
     maxZ = Math.max(maxZ, p.z0 + p.h);
     if (s.thinPct > 8 && o.scale <= 1.01) warn.push(`${esc(o.name)} › ${esc(p.name)}: ${Math.round(s.thinPct)}% thinner than the nozzle`);
   }
@@ -426,7 +643,7 @@ function swapSection() {
 // live binding for inputs in the properties panel
 function resolveBind(bind) {
   const [head, ...rest] = bind.split(".");
-  let target = { obj: curObj(), layer: curLayer(), plate: project.plate, print: project.print, size: curObj(), imp: curObj(), text: curLayer()?.text }[head];
+  let target = { obj: curObj(), layer: curLayer(), plate: project.plate, print: project.print, size: curObj(), imp: curObj(), text: curLayer()?.text, group: curGroup(), mopt: mopts }[head];
   if (!target) return null;
   const key = rest.pop();
   for (const k of rest) target = target[k];
@@ -449,9 +666,15 @@ function applyValue(el, live) {
     rebuildText(curObj(), curLayer(), live ? null : "Text changed", el.tagName === "SELECT");
     return;
   }
-  if (head === "size") {
+  if (head === "mopt") {
+    mopts[key] = +v;
+    if (el.nextElementSibling) el.nextElementSibling.textContent = key === "angle" ? `${v}°` : `${v} mm`;
+    return;
+  }
+  if (head === "group" && key === "scalePct") { if (v <= 0) return; target.scale = v / 100; }
+  else if (head === "size") {
     const o = target, b = solveObject(o, project.print).bounds; if (!b || v <= 0) return;
-    o.scale = Math.max(0.01, v / (key === "w" ? b.w : b.h));
+    o.scale = Math.max(0.001, v / (key === "w" ? b.w : key === "d" ? b.d : b.h));
     view.updateObjectTransform(o);
   } else if (head === "obj" && key === "scalePct") { target.scale = Math.max(0.01, v / 100); view.updateObjectTransform(target); }
   else if (head === "layer" && key === "scalePct") { if (v <= 0) return; target.scale = v / 100; }
@@ -475,11 +698,20 @@ $("#props").addEventListener("input", (e) => {
   const el = e.target;
   if (el.dataset.bind && !el.dataset.bind.startsWith("imp.") && el.type !== "checkbox" && el.tagName !== "SELECT") applyValue(el, true);
   if (el.dataset.recolor) { const l = curObj()?.layers.find((x) => x.id === el.dataset.recolor); if (l) { l.color = el.value.toUpperCase(); view.sync(project, sel); } }
+  if (el.dataset.bind?.startsWith("mopt.")) applyValue(el, true);
   if (el.dataset.imp && el.type === "range") el.nextElementSibling.textContent = el.dataset.imp === "detail" ? el.value + "px" : el.value;
 });
 $("#props").addEventListener("change", (e) => {
   const el = e.target;
+  if (el.dataset.mcolor != null) {
+    const o = curObj(); if (!isMesh(o)) return;
+    const colors = o.mesh.colors.slice(); colors[+el.dataset.mcolor] = el.value.toUpperCase();
+    o.mesh = { ...o.mesh, colors };
+    commit(`Repainted ${nearestFilament(el.value).name}`); refresh({ props: true }); return;
+  }
+  if (el.dataset.paintPick) { const o = curObj(); if (isMesh(o)) paintFaces(o, el.value); return; }
   if (el.dataset.bind) {
+    if (el.dataset.bind.startsWith("mopt.")) return;
     if (el.dataset.bind.startsWith("imp.")) { importOpts()[el.dataset.bind.slice(4)] = parseFloat(el.value); return; }
     applyValue(el, false);
   }
@@ -492,8 +724,11 @@ $("#props").addEventListener("change", (e) => {
 function importOpts() { const o = curObj(); if (!o) return defaultImportOpts(); o.importOpts ||= defaultImportOpts(); return o.importOpts; }
 
 $("#props").addEventListener("click", (e) => {
-  const b = e.target.closest("button, [data-pick-layer]"); if (!b) return;
+  const b = e.target.closest("button, [data-pick-layer], [data-pick-group]"); if (!b) return;
   if (b.dataset.pickLayer) { sel.layerId = b.dataset.pickLayer; ptab = "layer"; refresh({ props: true }); return; }
+  if (b.dataset.pickGroup) { const o = curObj(); sel.layerId = b.dataset.pickGroup; ptab = "layer"; const g = curGroup(); if (g) setFaces(o, g.tris); refresh({ props: true }); return; }
+  if (b.dataset.paint) { const o = curObj(); if (isMesh(o)) paintFaces(o, b.dataset.paint); return; }
+  if (b.dataset.mcolPick != null) { const o = curObj(); if (isMesh(o)) { setFaces(o, selectColour(o.mesh, +b.dataset.mcolPick)); ptab = "object"; refresh({ props: true }); } return; }
   if (b.dataset.swatch) {
     const r = resolveBind(b.dataset.swatch); if (!r) return;
     r.target[r.key] = b.dataset.hex;
@@ -505,6 +740,8 @@ $("#props").addEventListener("click", (e) => {
     if (k === "stack" && o) { applyStackStyle(o, v); commit(`Heights: ${v}`); }
     else if (k === "obj.stackMode" && o) { o.stackMode = v; applyStackStyle(o, o.stackStyle || settings.style); commit(v === "bands" ? "Stacked in bands" : "Stacked as an inlay"); }
     else if (k === "imp.palMode") { importOpts().palMode = v; }
+    else if (k === "mopt.how") { mopts.how = v; }
+    else if (k === "mopt.mode") { mopts.mode = v; setTool(v === "brush" ? "brush" : tool === "brush" ? "select" : tool); }
     else if (k.startsWith("text.")) { const r = resolveBind(k); if (r) { r.target[r.key] = v; rebuildText(o, curLayer(), "Text aligned", true); } return; }
     else { const r = resolveBind(k); if (r) { r.target[r.key] = v; commit(); } }
     refresh({ props: true }); return;
@@ -537,7 +774,7 @@ const ACTIONS = {
     project.objects.push(copy); sel = { objId: copy.id, layerId: null }; expanded.add(copy.id);
     commit("Duplicated"); refresh({ props: true });
   },
-  delete() { if (sel.layerId) ACTIONS["layer-del"](); else ACTIONS["delete-obj"](); },
+  delete() { if (isMesh(curObj()) && curGroup()) ACTIONS["part-delete"](); else if (sel.layerId && !isMesh(curObj())) ACTIONS["layer-del"](); else ACTIONS["delete-obj"](); },
   "delete-obj"() {
     const o = curObj(); if (!o) return;
     project.objects = project.objects.filter((x) => x !== o); sel = { objId: null, layerId: null };
@@ -547,8 +784,8 @@ const ACTIONS = {
   fit() {
     const o = curObj(); if (!o) return;
     const b = solveObject(o, project.print).bounds; if (!b) return;
-    const k = Math.min((project.plate.w - 20) / b.w, (project.plate.d - 20) / b.h);
-    o.scale = Math.max(0.01, Math.floor(k * 100) / 100); o.rot = 0; o.x = project.plate.w / 2; o.y = project.plate.d / 2;
+    const k = Math.min((project.plate.w - 20) / b.w, (project.plate.d - 20) / b.h, isMesh(o) && b.d > 0 ? (project.plate.h - 5) / b.d : Infinity);
+    o.scale = Math.max(0.001, k >= 0.1 ? Math.floor(k * 100) / 100 : +k.toPrecision(2)); o.rot = 0; o.x = project.plate.w / 2; o.y = project.plate.d / 2;
     commit("Fitted to the plate"); refresh({ props: true }); view.frameSelection();
   },
   "view-top"() { view.setView("top"); }, "view-front"() { view.setView("front"); }, "view-right"() { view.setView("right"); }, "view-persp"() { view.setView("persp"); },
@@ -596,7 +833,58 @@ const ACTIONS = {
     sel.layerId = keep.id; commit(`Joined ${same.length} layers into ${keep.name}`); refresh({ props: true });
   },
   "layer-move-reset"() { const l = curLayer(); if (!l) return; Object.assign(l, { dx: 0, dy: 0, rot: 0, scale: 1 }); commit("Move reset"); refresh({ props: true }); },
-  "add-text-here"() { if (!curObj()) { toast("Select an object first, then add text on it"); return; } addText(true); },
+  "add-text-here"() { if (!curObj()) { toast("Select an object first, then add text on it"); return; } if (isMesh(curObj())) { toast("Text goes on flat logos for now. Add it as its own object (T) and place it on the model."); return; } addText(true); },
+  // 3D models
+  "faces-all"() { const o = curObj(); if (!isMesh(o)) return; const m = o.mesh; setFaces(o, [...Array(m.tcol.length).keys()].filter((t) => !(m.tdel && m.tdel[t]))); refresh({ props: true }); },
+  "faces-none"() { clearFaces(); refresh({ props: true }); },
+  "faces-invert"() { const o = curObj(); if (!isMesh(o)) return; const f = faceSet(o), m = o.mesh; for (let t = 0; t < f.set.length; t++) f.set[t] = f.set[t] || (m.tdel && m.tdel[t]) ? 0 : 1; recountFaces(); refresh({ props: true }); },
+  "faces-grow"() { const o = curObj(); if (!isMesh(o) || !facesOf(o)?.n) return; growSet(o.mesh, fsel.set); recountFaces(); refresh({ props: true }); },
+  "faces-up"() { const o = curObj(); if (!isMesh(o)) return; setFaces(o, selectFacing(o.mesh, 1, 20)); refresh({ props: true }); status(`${fsel.n.toLocaleString()} faces point up`); },
+  "faces-group"() {
+    const o = curObj(); if (!isMesh(o)) return;
+    const tris = selectedTris(o); if (!tris.length) return;
+    const m = o.mesh;
+    dropFromGroups(m, fsel.set);
+    const g = { id: newId("g"), name: `Part ${m.groups.length + 1}`, tris, dx: 0, dy: 0, dz: 0, rot: 0, scale: 1, visible: true };
+    m.groups = [...m.groups, g];
+    sel.layerId = g.id; ptab = "layer"; expanded.add(o.id);
+    commit(`Made ${g.name} from ${tris.length.toLocaleString()} faces`); refresh({ props: true });
+  },
+  "faces-delete"() {
+    const o = curObj(); if (!isMesh(o)) return;
+    const tris = selectedTris(o); if (!tris.length) return;
+    deleteFaces(o, tris); clearFaces(); sel.layerId = null;
+    if (!project.objects.includes(o)) return;
+    commit(`Deleted ${tris.length.toLocaleString()} faces`); refresh({ props: true });
+  },
+  "faces-restore"() { const o = curObj(); if (!isMesh(o) || !o.mesh.tdel) return; o.mesh.tdel = null; commit("Deleted faces brought back"); refresh({ props: true }); },
+  "faces-split"() {
+    const o = curObj(); if (!isMesh(o)) return;
+    const tris = selectedTris(o); if (!tris.length) return;
+    if (tris.length === o.mesh.tcol.length - (o.mesh.tdel ? o.mesh.tdel.reduce((a, v) => a + v, 0) : 0)) return toast("That's the whole model");
+    const piece = splitOff(o, tris, `${o.name} piece`);
+    clearFaces(); sel = { objId: piece.id, layerId: null }; ptab = "object"; expanded.add(piece.id);
+    commit(`Split ${tris.length.toLocaleString()} faces off as ${piece.name}`); refresh({ props: true });
+  },
+  "faces-floor"() {
+    const o = curObj(); if (!isMesh(o)) return;
+    const nrm = averageNormal(o.mesh, selectedTris(o)); if (!nrm) return;
+    o.mesh.geo = rotateGeo(o.mesh.geo, nrm, [0, 0, -1]);
+    commit("Turned so the picked faces sit on the plate"); refresh({ props: true });
+  },
+  "model-turn-x"() { const o = curObj(); if (!isMesh(o)) return; o.mesh.geo = rotateGeo(o.mesh.geo, [0, 0, 1], [0, -1, 0]); commit("Tipped forward 90°"); refresh({ props: true }); },
+  "model-turn-y"() { const o = curObj(); if (!isMesh(o)) return; o.mesh.geo = rotateGeo(o.mesh.geo, [0, 0, 1], [1, 0, 0]); commit("Rolled sideways 90°"); refresh({ props: true }); },
+  "model-back"() { sel.layerId = null; ptab = "object"; refresh({ props: true }); },
+  "part-reset"() { const g = curGroup(); if (!g) return; Object.assign(g, { dx: 0, dy: 0, dz: 0, rot: 0, scale: 1 }); commit("Part move reset"); refresh({ props: true }); },
+  "part-select"() { const o = curObj(), g = curGroup(); if (!g) return; setFaces(o, g.tris); refresh({ props: true }); },
+  "part-ungroup"() { const o = curObj(), g = curGroup(); if (!g) return; o.mesh.groups = o.mesh.groups.filter((x) => x !== g); sel.layerId = null; ptab = "object"; setFaces(o, g.tris); commit(`${g.name} put back into the model`); refresh({ props: true }); },
+  "part-delete"() { const o = curObj(), g = curGroup(); if (!g) return; deleteFaces(o, g.tris); clearFaces(); sel.layerId = null; ptab = "object"; if (!project.objects.includes(o)) return; commit(`Deleted ${g.name}`); refresh({ props: true }); },
+  "part-split"() {
+    const o = curObj(), g = curGroup(); if (!g) return;
+    const piece = splitOff(o, g.tris, g.name);
+    clearFaces(); sel = { objId: piece.id, layerId: null }; ptab = "object"; expanded.add(piece.id);
+    commit(`${g.name} split off as its own object`); refresh({ props: true });
+  },
   // layer tools
   "layer-up"() { moveLayer(1); }, "layer-down"() { moveLayer(-1); },
   "layer-merge"() {
@@ -624,7 +912,7 @@ const ACTIONS = {
   },
   "snap-layer"() { const l = curLayer(); if (!l) return; const f = nearestFilament(l.color); l.color = f.hex; l.name = f.name; commit(`Snapped to ${f.name}`); refresh({ props: true }); },
   "snap-all"() {
-    for (const o of project.objects) { for (const l of o.layers) { const f = nearestFilament(l.color); l.color = f.hex; l.name = f.name; } o.base.color = nearestFilament(o.base.color).hex; }
+    for (const o of project.objects) { for (const l of o.layers) { const f = nearestFilament(l.color); l.color = f.hex; l.name = f.name; } o.base.color = nearestFilament(o.base.color).hex; if (isMesh(o)) o.mesh = { ...o.mesh, colors: o.mesh.colors.map((c) => nearestFilament(c).hex) }; }
     commit("Every colour snapped to the nearest filament"); refresh({ props: true });
   },
   "merge-similar"() { const o = curObj(); if (!o) return; const n = mergeSimilar(o, 12); commit(n ? `Merged ${n} near-duplicate colour${n > 1 ? "s" : ""}` : "No colours close enough to merge"); refresh({ props: true }); },
@@ -652,9 +940,11 @@ function openMenu(name) { closeMenus(); $(`.menu[data-menu="${name}"]`)?.classLi
 function mobileSheet(which) { const s = $("#side"); s.dataset.sheet = which; s.classList.remove("min"); $$(".sheet-tabs [data-sheet]").forEach((b) => b.classList.toggle("on", b.dataset.sheet === which)); }
 
 function setTool(t) {
+  if (t === "brush" && !isMesh(curObj())) { toast("Select a 3D model first, then brush over it to pick faces"); t = "select"; }
+  if (t !== "brush" && mopts.mode === "brush") mopts.mode = "piece";
   tool = t; view.setTool(t);
   $$("#tools [data-tool]").forEach((b) => b.classList.toggle("on", b.dataset.tool === t));
-  const tips = { select: "Select: click an object, click again for the layer under the pointer", move: "Move: drag the arrows to slide on the plate", rotate: "Rotate: drag the ring to turn around Z", scale: "Scale: drag a handle to resize evenly", measure: "Measure: click two points" };
+  const tips = { select: "Select: click an object, click again for the layer under the pointer", move: "Move: drag the arrows to slide on the plate", rotate: "Rotate: drag the ring to turn around Z", scale: "Scale: drag a handle to resize evenly", brush: "Brush: drag over the model to pick faces; Alt-drag rubs out, right-drag pans", measure: "Measure: click two points" };
   status(tips[t] || "");
   if ((t === "move" || t === "rotate" || t === "scale") && !curObj()) toast("Select an object first");
 }
@@ -762,7 +1052,7 @@ function fitColours(max) {
   for (let guard = 0; guard < 64; guard++) {
     const area = new Map();
     for (const o of project.objects) if (o.visible) for (const part of solveObject(o, project.print).parts) {
-      const k = part.color.toUpperCase(); area.set(k, (area.get(k) || 0) + P.area(part.paths));
+      const k = part.color.toUpperCase(); area.set(k, (area.get(k) || 0) + (part.kind === "mesh" ? part.area * 0.25 : P.area(part.paths)));
     }
     const cols = [...area.keys()];
     if (cols.length <= max) break;
@@ -775,6 +1065,7 @@ function fitColours(max) {
     for (const o of project.objects) {
       for (const l of o.layers) if (l.color.toUpperCase() === drop) { l.color = keep; l.name = nearestFilament(keep).name; }
       if (o.base.color.toUpperCase() === drop) o.base.color = keep;
+      if (isMesh(o) && o.mesh.colors.some((c) => c.toUpperCase() === drop)) o.mesh = { ...o.mesh, colors: o.mesh.colors.map((c) => (c.toUpperCase() === drop ? keep : c)) };
     }
     merged++;
   }
@@ -809,17 +1100,19 @@ function mergeSimilar(o, tol) {
 
 // ---------------- import ----------------
 function pickFile(sel) { const i = $(sel); i.value = ""; i.click(); }
-$("#file-in").addEventListener("change", (e) => { const f = e.target.files[0]; if (f) importFile(f); });
+$("#file-in").addEventListener("change", (e) => { const all = [...e.target.files]; const f = all.find((x) => !/\.mtl$/i.test(x.name)) || all[0]; if (f) importFile(f, all); });
 $("#palette-in").addEventListener("change", async (e) => {
   const f = e.target.files[0]; if (!f) return;
   const pal = parsePalette(await f.text());
   if (!pal.length) return toast("No colours found in that file");
   const o = importOpts(); o.palette = pal; o.palMode = "mine"; renderProps(); toast(`${pal.length} colours loaded`);
 });
-async function importFile(file) {
+async function importFile(file, all = [file]) {
   showPage(null);
   const name = file.name.replace(/\.[^.]+$/, "") || "Logo";
   try {
+    if (/\.(stl|obj|3mf)$/i.test(file.name)) return await importModel(file, all);
+    if (/\.mtl$/i.test(file.name)) throw new Error("pick the .obj file together with its .mtl");
     if (/\.json$/i.test(file.name) || file.type === "application/json") {
       project = deserialize(await file.text()); undoStack.length = 0; commit("Project opened");
       sel = { objId: project.objects[0]?.id || null, layerId: null }; expanded = new Set(project.objects.map((o) => o.id));
@@ -912,7 +1205,7 @@ let dragDepth = 0;
 window.addEventListener("dragenter", (e) => { if (e.dataTransfer?.types?.includes("Files")) { dragDepth++; $("#drop-hint").hidden = false; e.preventDefault(); } });
 window.addEventListener("dragleave", () => { dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) $("#drop-hint").hidden = true; });
 window.addEventListener("dragover", (e) => e.preventDefault());
-window.addEventListener("drop", (e) => { e.preventDefault(); dragDepth = 0; $("#drop-hint").hidden = true; const f = e.dataTransfer.files[0]; if (f) importFile(f); });
+window.addEventListener("drop", (e) => { e.preventDefault(); dragDepth = 0; $("#drop-hint").hidden = true; const all = [...e.dataTransfer.files]; const f = all.find((x) => !/\.mtl$/i.test(x.name)) || all[0]; if (f) importFile(f, all); });
 window.addEventListener("paste", (e) => {
   if (e.target.closest?.("input, textarea")) return;
   const item = [...(e.clipboardData?.items || [])].find((i) => i.kind === "file" && i.type.startsWith("image/"));
@@ -924,7 +1217,7 @@ async function doExport(what) {
   try {
     busy("Building the print files…");
     await new Promise((r) => setTimeout(r, 30));
-    const res = await exportAs(project, what, serialize);
+    const res = await exportAs(project, what, (p) => serialize(p, true));
     busy(null);
     if (res === "saved") toast(what === "project" ? "Project saved" : "Saved");
     if (plateBad && what !== "project") toast("Saved, but something is off the plate: check before slicing", 4500);
@@ -963,7 +1256,9 @@ window.addEventListener("keydown", (e) => {
   if (mod) return;
   const toolKeys = { w: "select", q: "select", g: "move", r: "rotate", s: "scale", m: "measure" };
   if (toolKeys[k]) return setTool(toolKeys[k]);
+  if ((k === "x" || k === "delete" || k === "backspace") && isMesh(curObj()) && facesOf(curObj())?.n) return go("faces-delete");
   if (k === "x" || k === "delete" || k === "backspace") return go("delete");
+  if (k === "b") { if (!isMesh(curObj())) return toast("Select a 3D model first"); mopts.mode = "brush"; setTool("brush"); renderProps(); return; }
   if (k === "t") return go(e.shiftKey ? "add-text-here" : "add-text");
   if (k === "c") return go("center");
   if (k === "f") return go("frame-sel");
@@ -973,7 +1268,7 @@ window.addEventListener("keydown", (e) => {
   if (k === "3") return go("view-right");
   if (k === "0") return go("view-persp");
   if (k === "5") return go("ortho");
-  if (k === "escape") { closeMenus(); view.clearMeasure(); if (tool !== "select") setTool("select"); }
+  if (k === "escape") { closeMenus(); view.clearMeasure(); if (fsel) { clearFaces(); refresh({ props: true }); } if (tool !== "select") { if (tool === "brush") mopts.mode = "piece"; setTool("select"); renderProps(); } }
 });
 
 // ---------------- pages ----------------
@@ -999,14 +1294,16 @@ function renderSettings() {
     row("Stacking", `<select data-set="stack">${[["bands", "Bands (fewest swaps)"], ["inlay", "Inlay (flat sides, many swaps)"]].map(([v, l]) => `<option value="${v}" ${s.stack === v ? "selected" : ""}>${l}</option>`).join("")}</select>`) +
     row("Heights", `<select data-set="style">${[["flat", "Flat"], ["stepped", "Stepped"], ["tall", "Tall"]].map(([v, l]) => `<option value="${v}" ${s.style === v ? "selected" : ""}>${l}</option>`).join("")}</select>`) +
     row("", `<label class="chk"><input type="checkbox" data-set="base" ${s.base ? "checked" : ""}> Add a base plate to imports</label>`) +
+    row("Model preview", `<select data-set="preview">${[[100000, "Light (100k triangles)"], [250000, "Balanced (250k)"], [600000, "Detailed (600k)"], [0, "Full model"]].map(([v, l]) => `<option value="${v}" ${s.preview === v ? "selected" : ""}>${l}</option>`).join("")}</select>`, "Big 3D models are drawn from a lighter copy so the view stays smooth. Export always uses every triangle.") +
     row("", `<label class="chk"><input type="checkbox" data-set="autosave" ${s.autosave ? "checked" : ""}> Remember the last project in this browser</label>`);
 }
 $("#settings-form").addEventListener("change", (e) => {
   const el = e.target, k = el.dataset.set; if (!k) return;
-  settings[k] = el.type === "checkbox" ? el.checked : el.type === "number" || k === "maxColors" ? +el.value : k === "colors" && el.value !== "auto" ? +el.value : el.value;
+  settings[k] = el.type === "checkbox" ? el.checked : el.type === "number" || k === "maxColors" || k === "preview" ? +el.value : k === "colors" && el.value !== "auto" ? +el.value : el.value;
   saveSettings();
   if (k === "plate" && !project.objects.length) { applyPlatePreset(settings.plate); view.setPlate(project.plate); view.frame(); hud(); }
   if (k === "autosave" && !el.checked) store.del("stacklite.autosave");
+  if (k === "preview") { view.previewMax = settings.preview; view.sync(project, sel); hud(); }
 });
 
 // ---------------- sample logo (original artwork) ----------------
@@ -1029,4 +1326,4 @@ setTool("select");
 commit();
 refresh({ props: true });
 showPage("title");
-window.__stacklite = { get project() { return project; }, view, ACTIONS, importSvgText, importFile };
+window.__stacklite = { get project() { return project; }, view, ACTIONS, importSvgText, importFile, get fsel() { return fsel; }, mopts, setFaces, curObj };
