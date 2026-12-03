@@ -282,3 +282,7 @@ button.tile:hover { border-color: var(--peach); }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 
 .menu .drop hr { border: 0; border-top: 1px solid var(--line2); margin: 4px 0; }
+.cols3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 8px; }
+.cols3 > div { background: var(--well); border: 1px solid var(--line); padding: 6px 8px; display: flex; flex-direction: column; }
+.cols3 b { font: 700 20px/1.1 var(--display); color: var(--peach); }
+.cols3 span { font-size: 10px; color: var(--muted); letter-spacing: .06em; text-transform: uppercase; }

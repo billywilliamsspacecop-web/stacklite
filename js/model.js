@@ -29,17 +29,17 @@ export function newProject() {
 }
 
 export function newLayer(over = {}) {
-  return { id: newId("l"), name: "Layer", color: "#FFFFFF", visible: true, paths: [], h: 1.2, z: 0, grow: 0, edge: "none", edgeSize: 0.4, outline: 0, ...over };
+  return { id: newId("l"), name: "Layer", color: "#FFFFFF", visible: true, paths: [], h: 1.2, z: 0, grow: 0, edge: "none", edgeSize: 0.4, outline: 0, dx: 0, dy: 0, rot: 0, scale: 1, ...over };
 }
 
 /** A new object from imported layers. `style` picks starting heights. */
 export function newObject(name, layers, plate, over = {}) {
-  const darkest = layers.length ? layers.reduce((a, b) => (luminance(a.color) < luminance(b.color) ? a : b)).color : "#1A1A1A";
+  const bottom = layers.length ? layers[0].color : "#1A1A1A";
   const obj = {
     id: newId("o"), name, visible: true,
     x: plate.w / 2, y: plate.d / 2, rot: 0, scale: 1, mirror: false,
-    knockout: true, gap: 0.15,
-    base: { on: true, shape: "silhouette", margin: 3, height: 1.6, color: luminance(darkest) < 0.05 ? darkest : "#1A1A1A", radius: 4, loop: false, loopD: 5 },
+    knockout: true, gap: 0.15, stackMode: "bands",
+    base: { on: true, shape: "silhouette", margin: 3, height: 1.6, color: bottom, radius: 4, loop: false, loopD: 5 },
     layers: layers.map((l) => newLayer({ name: l.name, color: l.color, paths: l.paths })),
     ...over,
   };
@@ -47,16 +47,23 @@ export function newObject(name, layers, plate, over = {}) {
   return obj;
 }
 
+/** Band thickness for each height preset when colours stack in bands. */
+export const BAND_MM = { thin: 0.24, stepped: 0.4, tall: 0.8 };
+export const isBands = (obj) => obj.stackMode === "bands";
+
 /** Height presets for the whole stack. */
 export function applyStackStyle(obj, style) {
   const n = obj.layers.length;
+  if (isBands(obj) && style === "flat") style = "thin";
+  if (!isBands(obj) && style === "thin") style = "flat";
   obj.layers.forEach((l, i) => {
     l.z = 0;
-    if (style === "flat") l.h = 1.0;
+    if (isBands(obj)) l.h = +((i + 1) * BAND_MM[style]).toFixed(2);
+    else if (style === "flat") l.h = 1.0;
     else if (style === "stepped") l.h = +(0.6 + 0.4 * i).toFixed(2);
     else if (style === "tall") l.h = +(1.2 + 0.8 * i).toFixed(2);
   });
-  if (style === "flat") { obj.base.on = true; obj.base.height = Math.max(obj.base.height, 1.2); }
+  if (style === "flat" && !isBands(obj)) { obj.base.on = true; obj.base.height = Math.max(obj.base.height, 1.2); }
   obj.stackStyle = style;
   return n;
 }
@@ -76,20 +83,44 @@ const cache = new WeakMap();
  * its rotate/scale/move). Cached per settings signature.
  */
 export function solveObject(obj, print) {
-  const sig = JSON.stringify([obj.mirror, obj.knockout, obj.gap, obj.base, print,
-    obj.layers.map((l) => [l.id, l.visible, l.h, l.z, l.grow, l.edge, l.edgeSize, l.outline, l.color, l._v || 0])]);
+  const sig = JSON.stringify([obj.mirror, obj.knockout, obj.gap, obj.stackMode, obj.base, print,
+    obj.layers.map((l) => [l.id, l.visible, l.h, l.z, l.grow, l.edge, l.edgeSize, l.outline, l.color, l.dx, l.dy, l.rot, l.scale, l._v || 0])]);
   const c = cache.get(obj);
   if (c && c.sig === sig) return c.out;
   const snap = snapper(print);
   const vis = obj.layers.filter((l) => l.visible && l.paths.length);
   const shaped = vis.map((l) => {
-    let p = l.paths;
+    let p = movedPaths(l);
     if (obj.mirror) p = P.normalize(P.transform(p, (x, y) => [-x, y]));
     if (l.grow) p = P.offset(p, l.grow);
     if (l.outline > 0) p = P.diff(P.offset(p, l.outline), p);
     return p;
   });
-  const finals = shaped.map((p, i) => {
+  const bands = isBands(obj);
+  // bands: neighbouring layers of one colour and height (pieces of one colour) share a band
+  const groups = [];
+  vis.forEach((l, i) => {
+    const g = groups.at(-1), q = g && vis[g[0]];
+    if (bands && q && q.color.toUpperCase() === l.color.toUpperCase() && +q.h === +l.h && +q.z === +l.z) g.push(i); else groups.push([i]);
+  });
+  const groupOf = new Array(vis.length);
+  groups.forEach((g, gi) => g.forEach((i) => (groupOf[i] = gi)));
+  const finals = bands ? (() => {
+    // each colour also runs under every colour above it, so every print layer holds one colour;
+    // the first piece of a band carries that support, the others only their own shape
+    const out = new Array(shaped.length);
+    // a 5 µm close fuses rings that only touch, and dropping in-line points keeps the caps free of flat slivers
+    const tidy = (p) => P.clean(P.offset(P.offset(p, 0.005, "miter"), -0.005, "miter"), 0.002);
+    let above = [];
+    for (let gi = groups.length - 1; gi >= 0; gi--) {
+      const g = groups[gi];
+      const first = tidy(P.union(shaped[g[0]], above));
+      out[g[0]] = first;
+      for (const i of g.slice(1)) out[i] = tidy(P.diff(shaped[i], first));
+      above = P.union(above, g.flatMap((i) => shaped[i]));
+    }
+    return out;
+  })() : shaped.map((p, i) => {
     if (!obj.knockout) return p;
     const above = [];
     for (let j = i + 1; j < shaped.length; j++) above.push(...shaped[j]);
@@ -123,8 +154,24 @@ export function solveObject(obj, print) {
       baseTop = h;
     }
   }
+  let prevTop = baseTop;
+  const bandAt = []; // group -> {z0, top}
   vis.forEach((l, i) => {
     const p = finals[i];
+    if (bands) {
+      // a band starts where the one below ends and is at least one print layer thick
+      const gi = groupOf[i];
+      if (!bandAt[gi]) {
+        const z0 = prevTop;
+        const top = Math.max(snap(baseTop + Math.max(0, l.z) + Math.max(0.05, l.h)), snap(z0 + print.layer));
+        bandAt[gi] = { z0, top };
+        if (groups[gi].some((j) => finals[j].length)) prevTop = top;
+      }
+      const { z0, top } = bandAt[gi];
+      if (!p.length) return;
+      parts.push({ kind: "layer", layerId: l.id, name: l.name, color: l.color, paths: p, z0, h: Math.max(print.layer, +(top - z0).toFixed(4)), edge: l.edge, edgeSize: l.edgeSize, band: true });
+      return;
+    }
     if (!p.length) return;
     const z0 = baseTop + Math.max(0, l.z);
     const top = snap(z0 + Math.max(0.05, l.h));
@@ -133,6 +180,14 @@ export function solveObject(obj, print) {
   const out = { parts, bounds: bb, baseTop };
   cache.set(obj, { sig, out });
   return out;
+}
+/** A layer's outline after its own move, turn and resize (about its own centre). */
+export function movedPaths(l) {
+  const dx = +l.dx || 0, dy = +l.dy || 0, rot = +l.rot || 0, k = l.scale > 0 ? +l.scale : 1;
+  if (!dx && !dy && !rot && k === 1) return l.paths;
+  const b = P.bounds(l.paths); if (!b) return l.paths;
+  const cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2, c = Math.cos(rot * Math.PI / 180), s = Math.sin(rot * Math.PI / 180);
+  return P.transform(l.paths, (x, y) => { const u = (x - cx) * k, v = (y - cy) * k; return [cx + dx + u * c - v * s, cy + dy + u * s + v * c]; });
 }
 export const touch = (layer) => { layer._v = (layer._v || 0) + 1; };
 
@@ -161,16 +216,71 @@ export function worldBounds(obj, solved) {
 
 /** Distinct filament slots across visible objects: [{hex, name}], plus a lookup. */
 export function slotsFor(project) {
-  const slots = [];
-  const idx = new Map();
+  const first = new Map(); // hex -> lowest z it prints at
   for (const o of project.objects) {
     if (!o.visible) continue;
     for (const part of solveObject(o, project.print).parts) {
       const k = part.color.toUpperCase();
-      if (!idx.has(k)) { idx.set(k, slots.length + 1); slots.push({ hex: k, name: nearestFilament(k).name }); }
+      if (!first.has(k) || part.z0 < first.get(k)) first.set(k, part.z0);
     }
   }
+  // slot 1 is the colour printed first, so the AMS lite is loaded bottom to top
+  const order = [...first.entries()].map(([hex, z], i) => ({ hex, z, i })).sort((a, b) => a.z - b.z || a.i - b.i);
+  const slots = order.map(({ hex }) => ({ hex, name: nearestFilament(hex).name }));
+  const idx = new Map(slots.map((s, i) => [s.hex, i + 1]));
   return { slots, slotOf: (hex) => idx.get(hex.toUpperCase()) || 1 };
+}
+
+/**
+ * How the print runs colour by colour: which colours sit on each print
+ * layer, how many filament swaps that takes, the loading order, and for
+ * more colours than the AMS lite holds, when to swap a spool by hand.
+ * `mode` forces every object to "bands" or "inlay" for comparisons.
+ */
+export function swapPlan(project, { mode = null, ams = 4 } = {}) {
+  const pr = project.print;
+  const parts = [];
+  for (const o of project.objects) {
+    if (!o.visible) continue;
+    const src = mode && mode !== (o.stackMode || "inlay") ? { ...o, stackMode: mode, knockout: true } : o;
+    for (const p of solveObject(src, pr).parts) parts.push({ hex: p.color.toUpperCase(), z0: p.z0, z1: p.z0 + p.h });
+  }
+  const maxZ = parts.reduce((m, p) => Math.max(m, p.z1), 0);
+  const layers = [];
+  for (let zb = 0, k = 0; zb < maxZ - 1e-6; k++) {
+    const zt = k === 0 ? pr.first : +(zb + pr.layer).toFixed(4);
+    const zm = (zb + zt) / 2;
+    const set = new Set(parts.filter((p) => p.z0 < zm && p.z1 > zm).map((p) => p.hex));
+    layers.push({ zb, zt, set });
+    zb = zt;
+  }
+  // swaps: each layer starts with the colour already loaded when it can, and ends on one the next layer needs
+  let swaps = 0, cur = null;
+  const use = new Map(); // hex -> {from, to} (layer tops)
+  layers.forEach((L, k) => {
+    const cols = [...L.set];
+    if (!cols.length) return;
+    for (const c of cols) { const u = use.get(c); if (u) u.to = L.zt; else use.set(c, { from: L.zb, to: L.zt }); }
+    swaps += cols.length - 1 + (cur && !L.set.has(cur) ? 1 : 0);
+    const next = layers[k + 1]?.set;
+    const ends = cols.filter((c) => c !== cur || cols.length === 1);
+    cur = (next && ends.find((c) => next.has(c))) || ends[0] || cur;
+  });
+  const order = [...use.entries()].map(([hex, u]) => ({ hex, name: nearestFilament(hex).name, from: u.from, to: u.to })).sort((a, b) => a.from - b.from);
+  // spool plan for the AMS lite: reuse a slot once its colour is finished
+  const slots = []; // {hex, to}
+  const loads = [];
+  let conflict = null;
+  for (const c of order) {
+    let s = slots.findIndex((x) => !x);
+    if (s < 0 && slots.length < ams) s = slots.length;
+    if (s < 0) s = slots.findIndex((x) => x.to <= c.from + 1e-6);
+    if (s < 0) { conflict ||= { z: c.from, hex: c.hex }; continue; }
+    const out = slots[s];
+    slots[s] = { hex: c.hex, to: c.to };
+    loads.push({ slot: s + 1, hex: c.hex, name: c.name, at: c.from, replaces: out ? out.hex : null, replacesName: out ? nearestFilament(out.hex).name : null });
+  }
+  return { swaps, layers: layers.length, maxZ, order, loads, conflict, colours: order.length };
 }
 
 // ---- saving ----

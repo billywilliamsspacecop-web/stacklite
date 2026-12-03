@@ -6,7 +6,7 @@ import * as THREE from "../vendor/three.module.min.js";
 import { zipSync, strToU8 } from "../vendor/fflate.js";
 import { A1_COMMON, A1_PER_FILAMENT, STUDIO_VERSION } from "./bambu_a1.js";
 import { partGeometry, weld } from "./geometry.js";
-import { solveObject, slotsFor, PLATES, APP_NAME } from "./model.js";
+import { solveObject, slotsFor, swapPlan, PLATES, APP_NAME } from "./model.js";
 import * as P from "./clip.js";
 
 const NS_CORE = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02";
@@ -218,9 +218,17 @@ export function makeSvg(project) {
 }
 
 export function slotNote(project, col, tower) {
-  const L = [`${APP_NAME} · ${project.name}`, "", "Filament slots (load these in this order):"];
-  col.slots.forEach((s, i) => L.push(`  ${i + 1}. ${s.hex}  ${s.name}`));
-  if (col.slots.length > 4) L.push("", `This print uses ${col.slots.length} colours. One AMS lite holds 4, so Bambu Studio will ask you to swap spools for the rest.`);
+  const plan = swapPlan(project);
+  const zr = (hex) => { const c = plan.order.find((x) => x.hex === hex.toUpperCase()); return c ? `  prints ${+c.from.toFixed(2)}–${+c.to.toFixed(2)} mm` : ""; };
+  const L = [`${APP_NAME} · ${project.name}`, "", "Filament slots, in the order they print (slot 1 first):"];
+  col.slots.forEach((s, i) => L.push(`  ${i + 1}. ${s.hex}  ${s.name}${zr(s.hex)}`));
+  L.push("", `About ${plan.swaps} filament swap${plan.swaps === 1 ? "" : "s"} over ${plan.layers} print layers.`);
+  const hand = plan.loads.filter((x) => x.replaces);
+  if (hand.length) {
+    L.push("", `This print uses ${plan.colours} colours and one AMS lite holds 4. Swap these spools by hand (pause the print at that height in Bambu Studio):`);
+    hand.forEach((x) => L.push(`  At ${+x.at.toFixed(2)} mm, slot ${x.slot}: take out ${x.replacesName}, load ${x.name} (${x.hex}).`));
+  }
+  if (plan.conflict) L.push("", `At ${+plan.conflict.z.toFixed(2)} mm more than 4 colours print on one layer, so it needs more than one AMS lite.`);
   L.push("", `Layer height ${project.print.layer} mm, first layer ${project.print.first} mm.`);
   if (tower && !tower.fits) L.push("The prime tower may overlap the print: move it in Bambu Studio before slicing.");
   L.push("", "Open the .3mf in Bambu Studio: each colour is a part already set to its slot.");

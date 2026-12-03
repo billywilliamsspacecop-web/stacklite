@@ -182,7 +182,7 @@ export function quantize(px, opts) {
 
   const colours = cents.map((c, i) => ({ hex: c.fixed || rgbToHex(labToRgbSafe(c.lab)), count: 0, idx: i }));
   for (let i = 0; i < N; i++) if (labels[i] >= 0) colours[labels[i]].count++;
-  return { w, h, labels, colours, bgRemoved: bgLabel >= 0 || hasAlpha };
+  return { w, h, labels, colours, bgRemoved: bgLabel >= 0 || hasAlpha, bgCluster: bgLabel >= 0 };
 }
 
 import { labToRgb } from "./colors.js";
@@ -344,8 +344,14 @@ function chaikin(pts) {
 export async function imageToLayers(img, opts) {
   const px = readPixels(img, opts.detail || 700);
   await yieldUI();
-  const q = quantize(px, opts);
+  let q = quantize(px, opts);
   await yieldUI();
+  // keep within the colour limit (4 = one AMS lite): auto may find more
+  const used = q.colours.filter((c) => c.count).length;
+  if (opts.colors === "auto" && opts.maxColors && used > opts.maxColors) {
+    q = quantize(px, { ...opts, colors: opts.maxColors + (q.bgCluster ? 1 : 0) });
+    await yieldUI();
+  }
   const { w, h, labels } = q;
   const mmPerPx = (opts.widthMm || 100) / w;
   const layers = [];

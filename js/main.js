@@ -2,7 +2,7 @@
 // autosave and the import / export flows. The name lives in APP_NAME only.
 import * as P from "./clip.js";
 import { APP_NAME, PLATES, newProject, newObject, newLayer, newId, applyStackStyle, solveObject, partStats, worldBounds,
-  slotsFor, serialize, deserialize, touch, snapper } from "./model.js";
+  slotsFor, serialize, deserialize, touch, snapper, swapPlan, isBands, movedPaths } from "./model.js";
 import { FILAMENTS, nearestFilament, parsePalette, hexDelta, luminance } from "./colors.js";
 import { fileToImage, imageToLayers, svgToLayers } from "./trace.js";
 import { Viewport } from "./viewport.js";
@@ -37,7 +37,7 @@ $$("[data-appname]").forEach((e) => (e.textContent = APP_NAME));
 }
 
 // ---------------- settings ----------------
-const DEFAULTS = { plate: "a1", importWidth: 100, colors: "auto", style: "stepped", autosave: true, base: true };
+const DEFAULTS = { plate: "a1", importWidth: 100, colors: "auto", maxColors: 4, stack: "bands", style: "stepped", autosave: true, base: true };
 let settings = { ...DEFAULTS, ...store.get("stacklite.settings", {}) };
 const saveSettings = () => store.set("stacklite.settings", settings);
 
@@ -170,7 +170,8 @@ function stats() {
   const { slots } = slotsFor(project);
   let g = 0;
   for (const o of project.objects) if (o.visible) for (const p of solveObject(o, project.print).parts) g += partStats(p, project.print).grams * o.scale * o.scale;
-  $("#status-stats").innerHTML = project.objects.length ? `<b>${slots.length}</b> colour${slots.length === 1 ? "" : "s"} · ≈<b>${g.toFixed(1)}</b> g` : "";
+  const sw = project.objects.length ? swapPlan(project).swaps : 0;
+  $("#status-stats").innerHTML = project.objects.length ? `<b>${slots.length}</b> colour${slots.length === 1 ? "" : "s"} · <b>${sw}</b> swap${sw === 1 ? "" : "s"} · ≈<b>${g.toFixed(1)}</b> g` : "";
 }
 function status(msg, cls) { const el = $("#status-msg"); el.textContent = msg; el.className = "msg " + (cls || ""); }
 let toastTimer;
@@ -257,10 +258,17 @@ function objectProps(o) {
       row("", chk("obj.mirror", o.mirror, "Mirror left to right")) +
       (wb ? `<p class="note">Footprint ${r2(wb.x1 - wb.x0)} × ${r2(wb.y1 - wb.y0)} mm, ${r2(wb.z1)} mm tall.</p>` : "") +
       `<div class="btns"><button class="btn" data-act="center">Centre</button><button class="btn" data-act="fit">Fit to plate</button><button class="btn" data-act="duplicate">Duplicate</button><button class="btn danger" data-act="delete-obj">Delete</button></div>`) +
-    sect("STACK", row("Heights", seg("stack", o.stackStyle || "", [["flat", "Flat"], ["stepped", "Stepped"], ["tall", "Tall"]]), "Starting heights for every layer") +
-      row("", chk("obj.knockout", o.knockout, "Upper colours cut through lower ones"), "Each spot gets one colour, so layers never print inside each other") +
-      row("Overlap", num("obj.gap", o.gap, { step: 0.05, min: 0, max: 1 }), "Lower layers reach this far under the ones above, so no gaps show between colours") +
-      `<p class="note">${o.layers.length} colour layer${o.layers.length === 1 ? "" : "s"}. Heights snap to the ${project.print.layer} mm print layer.</p>`) +
+    sect("STACK", row("Stacking", seg("obj.stackMode", o.stackMode || "inlay", [["bands", "Bands"], ["inlay", "Inlay"]]), "Bands: each colour sits on top of the one below, so the printer only swaps filament between bands. Inlay: every colour runs up from the base, which swaps on every layer") +
+      row("Heights", seg("stack", o.stackStyle || "", isBands(o) ? [["thin", "Thin"], ["stepped", "Stepped"], ["tall", "Tall"]] : [["flat", "Flat"], ["stepped", "Stepped"], ["tall", "Tall"]]), isBands(o) ? "Band thickness: thin 0.24 mm, stepped 0.4 mm, tall 0.8 mm per colour" : "Starting heights for every layer") +
+      (isBands(o) ? "" : row("", chk("obj.knockout", o.knockout, "Upper colours cut through lower ones"), "Each spot gets one colour, so layers never print inside each other") +
+      row("Overlap", num("obj.gap", o.gap, { step: 0.05, min: 0, max: 1 }), "Lower layers reach this far under the ones above, so no gaps show between colours")) +
+      (() => {
+        const one = { ...project, objects: [o] };
+        const plan = swapPlan(one);
+        const other = swapPlan(one, { mode: isBands(o) ? "inlay" : "bands" });
+        return `<p class="note">${o.layers.length} layer${o.layers.length === 1 ? "" : "s"}, ${plan.colours} colour${plan.colours === 1 ? "" : "s"}, about <b>${plan.swaps}</b> filament swap${plan.swaps === 1 ? "" : "s"} over ${plan.layers} print layers.${isBands(o) ? ` As an inlay it would be about ${other.swaps}.` : ` In bands it would be about ${other.swaps}.`}</p>` +
+          (isBands(o) ? "" : other.swaps < plan.swaps ? `<div class="btns"><button class="btn" data-act="use-bands">Use bands (${other.swaps} swaps)</button></div>` : "");
+      })()) +
     sect("BASE PLATE", row("", chk("obj.base.on", b.on, "Print a base under the layers")) +
       (b.on ? row("Shape", `<select data-bind="obj.base.shape">${[["silhouette", "Follow the outline"], ["rect", "Rectangle"], ["rounded", "Rounded rectangle"], ["circle", "Circle"], ["hexagon", "Hexagon"]].map(([v, l]) => `<option value="${v}" ${b.shape === v ? "selected" : ""}>${l}</option>`).join("")}</select>`) +
         row("Margin", num("obj.base.margin", b.margin, { step: 0.5, min: 0 })) +
@@ -300,7 +308,17 @@ function layerProps(o, l) {
       <button class="btn" data-act="layer-dup">Duplicate</button>
       <button class="btn" data-act="layer-outline" title="Add a new ring layer around this one">Add outline layer</button>
       <button class="btn danger" data-act="layer-del">Delete</button></div>`) +
+    pieceProps(o, l) +
     layerList(o);
+}
+
+function pieceProps(o, l) {
+  const n = P.shapes(l.paths).length;
+  const moved = (+l.dx || 0) || (+l.dy || 0) || (+l.rot || 0) || (l.scale && l.scale !== 1);
+  return sect("MOVE THIS PIECE", row("Shift X", num("layer.dx", r2(l.dx || 0), { step: 0.5 })) + row("Shift Y", num("layer.dy", r2(l.dy || 0), { step: 0.5 })) +
+    row("Turn", num("layer.rot", r2(l.rot || 0), { step: 5, unit: "°" })) + row("Size", num("layer.scalePct", r2((l.scale || 1) * 100), { step: 5, min: 5, unit: "%" })) +
+    `<p class="note">${n > 1 ? `This colour is ${n} separate pieces. Split it to pick, move, recolour or delete each piece on its own.` : "One piece."}</p>` +
+    `<div class="btns">${n > 1 ? `<button class="btn primary" data-act="layer-split">Split into ${n} pieces</button>` : ""}${moved ? `<button class="btn" data-act="layer-move-reset">Reset move</button>` : ""}<button class="btn" data-act="layer-join" title="Join neighbouring pieces of this colour back into one layer">Join pieces</button></div>`);
 }
 
 function textProps(o, l) {
@@ -331,12 +349,13 @@ function colorProps(o) {
     const { slots } = slotsFor(project);
     if (!slots.length) return `<p class="note">No colours yet.</p>`;
     return `<table class="stats"><tr><th>Slot</th><th>Colour</th><th>Nearest filament</th></tr>${slots.map((s, i) => `<tr><td>${i + 1}</td><td><span class="sw" style="display:inline-block;width:12px;height:12px;vertical-align:-1px;background:${s.hex}"></span> ${s.hex}</td><td>${esc(s.name)}</td></tr>`).join("")}</table>` +
-      (slots.length > 4 ? `<p class="note warn">${slots.length} colours. One AMS lite holds 4; Bambu Studio will ask you to swap spools for the rest.</p>` : "") +
-      `<div class="btns"><button class="btn" data-act="snap-all">Snap all to filaments</button></div>`;
+      (slots.length > 4 ? `<p class="note warn">${slots.length} colours. One AMS lite holds 4; the Print tab shows when to swap spools by hand.</p>` : `<p class="note">Fits the AMS lite: load once, no hand swaps.</p>`) +
+      `<div class="btns"><button class="btn" data-act="snap-all">Snap all to filaments</button>${slots.length > 4 ? `<button class="btn primary" data-act="fit-colours">Fit to 4 colours</button>` : ""}</div>`;
   })());
   if (!o) return html + sect("IMPORT", `<p class="note">Select an imported object to change how its colours were split.</p>`);
   html += sect("SPLIT " + esc(o.name.toUpperCase()), (src ? "" : `<p class="note">This object wasn't imported from a picture, so it can't be re-split. Its layers can still be recoloured one by one.</p>`) +
     (src && src.kind === "image" ? row("Colours", `<select data-imp="colors">${["auto", 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 16].map((n) => `<option value="${n}" ${String(opts.colors) === String(n) ? "selected" : ""}>${n === "auto" ? "Auto" : n}</option>`).join("")}</select>`, "How many colours to split the picture into") +
+      row("Limit", `<select data-imp="maxColors">${[[4, "4 (one AMS lite)"], [8, "8"], [16, "16"], [0, "No limit"]].map(([v, l]) => `<option value="${v}" ${(opts.maxColors ?? settings.maxColors) === v ? "selected" : ""}>${l}</option>`).join("")}</select>`, "Auto never finds more colours than this") +
       row("Detail", `<input type="range" data-imp="detail" min="300" max="1400" step="100" value="${opts.detail}"><span class="unit">${opts.detail}px</span>`, "Tracing resolution: more is finer and slower") +
       row("Smooth", `<input type="range" data-imp="smooth" min="0" max="4" step="1" value="${opts.smooth}"><span class="unit">${opts.smooth}</span>`) +
       row("Clean up", `<input type="range" data-imp="clean" min="0" max="3" step="1" value="${opts.clean}"><span class="unit">${opts.clean}</span>`, "Removes specks and jagged pixels") +
@@ -350,7 +369,7 @@ function colorProps(o) {
   return html;
 }
 function defaultImportOpts() {
-  return { colors: settings.colors, detail: 700, smooth: 2, clean: 1, removeBg: "auto", palMode: "image", palette: [], widthMm: settings.importWidth };
+  return { colors: settings.colors, maxColors: settings.maxColors, detail: 700, smooth: 2, clean: 1, removeBg: "auto", palMode: "image", palette: [], widthMm: settings.importWidth };
 }
 
 function printProps() {
@@ -373,6 +392,7 @@ function printProps() {
       row("First layer", `<select data-bind="print.first">${[0.12, 0.16, 0.2, 0.24, 0.28].map((v) => `<option value="${v}" ${pr.first === v ? "selected" : ""}>${v} mm</option>`).join("")}</select>`) +
       row("Nozzle", `<select data-bind="print.nozzle">${[0.2, 0.4, 0.6, 0.8].map((v) => `<option value="${v}" ${pr.nozzle === v ? "selected" : ""}>${v} mm</option>`).join("")}</select>`) +
       row("", chk("print.snap", pr.snap, "Snap heights to whole print layers"))) +
+    swapSection() +
     sect("FILAMENT", slots.length ? `<table class="stats"><tr><th>Slot</th><th>Colour</th><th>≈ g</th></tr>${slots.map((s, i) => `<tr><td>${i + 1}</td><td style="text-align:left"><span style="display:inline-block;width:12px;height:12px;vertical-align:-1px;background:${s.hex}"></span> ${esc(s.name)}</td><td>${per[i].toFixed(1)}</td></tr>`).join("")}<tr><th>Total</th><th></th><th>${total.toFixed(1)}</th></tr></table><p class="note">Tallest point ${r2(maxZ)} mm. PLA at ${pr.density} g/cm³, solid fill; the slicer's real figure will be lower.</p>` : `<p class="note">Nothing to print yet.</p>`) +
     (warn.length || plateBad ? sect("CHECKS", (plateBad ? `<p class="note bad">Something is off the plate.</p>` : "") + warn.map((w) => `<p class="note warn">${w}</p>`).join("")) : "") +
     sect("EXPORT", `<div class="btns" style="flex-direction:column;align-items:stretch">
@@ -383,6 +403,24 @@ function printProps() {
       <button class="btn" data-act="export-bundle">Everything in one .zip</button>
       <button class="btn" data-act="save-project">Save project (.json)</button></div>` +
       (insideClaude() ? `<p class="note">Inside Claude, print files come zipped: unzip and open the .3mf in Bambu Studio.</p>` : ""));
+}
+
+function swapSection() {
+  if (!project.objects.some((o) => o.visible)) return "";
+  const plan = swapPlan(project);
+  const inlay = project.objects.some((o) => o.visible && !isBands(o));
+  const alt = inlay ? swapPlan(project, { mode: "bands" }) : null;
+  const fmtZ = (z) => `${r2(z)}`;
+  const mins = Math.round(plan.swaps * 1); // roughly a minute per swap on the A1 with the AMS lite
+  let html = `<div class="cols3"><div><b>${plan.swaps}</b><span>swaps</span></div><div><b>≈${mins}</b><span>min swapping</span></div><div><b>${plan.colours}</b><span>of 4 slots</span></div></div>`;
+  html += `<table class="stats"><tr><th>Slot</th><th style="text-align:left">Colour</th><th>Prints at</th></tr>${plan.loads.filter((x) => !x.replaces).map((x) => `<tr><td>${x.slot}</td><td style="text-align:left"><span style="display:inline-block;width:12px;height:12px;vertical-align:-1px;background:${x.hex}"></span> ${esc(x.name)}</td><td>${fmtZ(plan.order.find((c) => c.hex === x.hex).from)}–${fmtZ(plan.order.find((c) => c.hex === x.hex).to)} mm</td></tr>`).join("")}</table>`;
+  const hand = plan.loads.filter((x) => x.replaces);
+  if (hand.length) html += `<p class="note warn">More than 4 colours, so ${hand.length} spool${hand.length > 1 ? "s" : ""} change${hand.length > 1 ? "" : "s"} by hand:</p>` + hand.map((x) => `<p class="note">At ${fmtZ(x.at)} mm, slot ${x.slot}: take out ${esc(x.replacesName)}, load ${esc(x.name)}.</p>`).join("");
+  if (plan.conflict) html += `<p class="note bad">At ${fmtZ(plan.conflict.z)} mm more than 4 colours print on the same layer, so no spool can be swapped out. Fit to 4 colours, or use bands.</p>`;
+  if (plan.colours > 4) html += `<div class="btns"><button class="btn primary" data-act="fit-colours">Fit to 4 colours</button></div>`;
+  if (alt && alt.swaps < plan.swaps) html += `<p class="note warn">Some objects are inlays. In bands this plate needs about ${alt.swaps} swaps.</p>`;
+  html += `<p class="note">Slot 1 prints first. Time is a rough guide at about a minute per swap; Bambu Studio gives the real figure.</p>`;
+  return sect("COLOUR CHANGES", html);
 }
 
 // live binding for inputs in the properties panel
@@ -416,6 +454,7 @@ function applyValue(el, live) {
     o.scale = Math.max(0.01, v / (key === "w" ? b.w : b.h));
     view.updateObjectTransform(o);
   } else if (head === "obj" && key === "scalePct") { target.scale = Math.max(0.01, v / 100); view.updateObjectTransform(target); }
+  else if (head === "layer" && key === "scalePct") { if (v <= 0) return; target.scale = v / 100; }
   else if (head === "plate" && key === "preset") { applyPlatePreset(v); view.setPlate(project.plate); }
   else {
     target[key] = v;
@@ -447,7 +486,7 @@ $("#props").addEventListener("change", (e) => {
   if (el.dataset.recolor) { const l = curObj()?.layers.find((x) => x.id === el.dataset.recolor); if (l) { l.color = el.value.toUpperCase(); l.name = nearestFilament(l.color).name; commit(); refresh({ props: true }); } }
   if (el.dataset.imp) {
     const o = importOpts(); const k = el.dataset.imp;
-    o[k] = k === "palette" ? parsePalette(el.value) : (k === "detail" || k === "smooth" || k === "clean") ? +el.value : el.value === "auto" || isNaN(+el.value) ? el.value : +el.value;
+    o[k] = k === "palette" ? parsePalette(el.value) : (k === "detail" || k === "smooth" || k === "clean" || k === "maxColors") ? +el.value : el.value === "auto" || isNaN(+el.value) ? el.value : +el.value;
   }
 });
 function importOpts() { const o = curObj(); if (!o) return defaultImportOpts(); o.importOpts ||= defaultImportOpts(); return o.importOpts; }
@@ -464,6 +503,7 @@ $("#props").addEventListener("click", (e) => {
   if (b.dataset.seg) {
     const k = b.dataset.seg, v = b.dataset.val, o = curObj();
     if (k === "stack" && o) { applyStackStyle(o, v); commit(`Heights: ${v}`); }
+    else if (k === "obj.stackMode" && o) { o.stackMode = v; applyStackStyle(o, o.stackStyle || settings.style); commit(v === "bands" ? "Stacked in bands" : "Stacked as an inlay"); }
     else if (k === "imp.palMode") { importOpts().palMode = v; }
     else if (k.startsWith("text.")) { const r = resolveBind(k); if (r) { r.target[r.key] = v; rebuildText(o, curLayer(), "Text aligned", true); } return; }
     else { const r = resolveBind(k); if (r) { r.target[r.key] = v; commit(); } }
@@ -524,6 +564,38 @@ const ACTIONS = {
   "add-star"() { addShape("Star", [P.polyPath(5, 22, Math.PI / 2, 9)]); },
   "add-heart"() { addShape("Heart", [P.heartPath(40)]); },
   "add-text"() { addText(false); },
+  "use-bands"() { const o = curObj(); if (!o) return; o.stackMode = "bands"; applyStackStyle(o, o.stackStyle || settings.style); commit("Stacked in bands"); refresh({ props: true }); },
+  "fit-colours"() {
+    const n = fitColours(settings.maxColors || 4);
+    commit(n ? `Merged ${n} colour${n > 1 ? "s" : ""} to fit ${settings.maxColors || 4} slots` : "Already fits");
+    refresh({ props: true });
+  },
+  "layer-split"() {
+    const o = curObj(), l = curLayer(); if (!o || !l) return;
+    const pieces = P.shapes(movedPaths(l)).map((sh) => P.fromMM([sh.outer, ...sh.holes])).map((p) => P.normalize(p)).filter((p) => P.area(p) > 0.01);
+    if (pieces.length < 2) return toast("That colour is a single piece");
+    pieces.sort((a, b) => P.area(b) - P.area(a));
+    const at = o.layers.indexOf(l);
+    const made = pieces.map((paths, k) => { const c = newLayer({ ...l, id: undefined, text: undefined, name: `${l.name} ${k + 1}`, paths, dx: 0, dy: 0, rot: 0, scale: 1 }); c.id = newId("l"); return c; });
+    o.layers.splice(at, 1, ...made);
+    sel.layerId = made[0].id; expanded.add(o.id);
+    commit(`Split ${l.name} into ${made.length} pieces`); refresh({ props: true });
+    toast("Click a piece in the view, or pick it in the outliner, to edit it on its own", 4200);
+  },
+  "layer-join"() {
+    const o = curObj(), l = curLayer(); if (!o || !l) return;
+    // the run of neighbouring layers in this colour (pieces split from one layer sit together)
+    const hex = l.color.toUpperCase(); let i0 = o.layers.indexOf(l), i1 = i0;
+    while (i0 > 0 && o.layers[i0 - 1].color.toUpperCase() === hex) i0--;
+    while (i1 < o.layers.length - 1 && o.layers[i1 + 1].color.toUpperCase() === hex) i1++;
+    const same = o.layers.slice(i0, i1 + 1);
+    if (same.length < 2) return toast("No neighbouring pieces of this colour to join");
+    const keep = same[0];
+    keep.paths = P.union(same.flatMap((x) => movedPaths(x))); Object.assign(keep, { dx: 0, dy: 0, rot: 0, scale: 1, text: undefined, name: nearestFilament(keep.color).name }); touch(keep);
+    o.layers = o.layers.filter((x) => x === keep || !same.includes(x));
+    sel.layerId = keep.id; commit(`Joined ${same.length} layers into ${keep.name}`); refresh({ props: true });
+  },
+  "layer-move-reset"() { const l = curLayer(); if (!l) return; Object.assign(l, { dx: 0, dy: 0, rot: 0, scale: 1 }); commit("Move reset"); refresh({ props: true }); },
   "add-text-here"() { if (!curObj()) { toast("Select an object first, then add text on it"); return; } addText(true); },
   // layer tools
   "layer-up"() { moveLayer(1); }, "layer-down"() { moveLayer(-1); },
@@ -656,7 +728,11 @@ async function addText(onObj) {
     let top = 0, big = null;
     for (const part of solved.parts) if (part.kind === "layer") top = Math.max(top, part.z0 + part.h - solved.baseTop);
     for (const l of o.layers) if (!big || P.area(l.paths) > P.area(big.paths)) big = l;
-    const color = big && luminance(big.color) > 0.35 ? "#1A1A1A" : "#FFFFFF";
+    // reuse a colour already on the plate when one stands out enough, so text doesn't take another AMS slot
+    const bg = big ? luminance(big.color) : 0;
+    const have = [...new Set(project.objects.flatMap((x) => [...x.layers.map((q) => q.color.toUpperCase()), x.base.color.toUpperCase()]))];
+    const reuse = have.map((h) => [h, Math.abs(luminance(h) - bg)]).sort((a, b) => b[1] - a[1])[0];
+    const color = reuse && reuse[1] > 0.35 ? reuse[0] : bg > 0.35 ? "#1A1A1A" : "#FFFFFF";
     // the letters run from the base up past the top, so every spot keeps one colour and nothing floats
     const l = newLayer({ name: "Text", color, paths, z: 0, h: r2(Math.max(0.6, top) + 0.6), text: t });
     o.layers.push(l); sel = { objId: o.id, layerId: l.id }; ptab = "layer"; expanded.add(o.id);
@@ -680,6 +756,41 @@ $("#font-in").addEventListener("change", async (e) => {
   } catch (err) { toast("Couldn't use that font: " + (err.message || err), 5000); }
   finally { busy(null); }
 });
+/** Merge the closest colours (smaller area into larger) until at most `max` remain on the plate. */
+function fitColours(max) {
+  let merged = 0;
+  for (let guard = 0; guard < 64; guard++) {
+    const area = new Map();
+    for (const o of project.objects) if (o.visible) for (const part of solveObject(o, project.print).parts) {
+      const k = part.color.toUpperCase(); area.set(k, (area.get(k) || 0) + P.area(part.paths));
+    }
+    const cols = [...area.keys()];
+    if (cols.length <= max) break;
+    let best = null, bd = Infinity;
+    for (let i = 0; i < cols.length; i++) for (let j = i + 1; j < cols.length; j++) {
+      const d = hexDelta(cols[i], cols[j]) * Math.sqrt(Math.min(area.get(cols[i]), area.get(cols[j])) + 1);
+      if (d < bd) { bd = d; best = [cols[i], cols[j]]; }
+    }
+    const [a, b] = best, keep = area.get(a) >= area.get(b) ? a : b, drop = keep === a ? b : a;
+    for (const o of project.objects) {
+      for (const l of o.layers) if (l.color.toUpperCase() === drop) { l.color = keep; l.name = nearestFilament(keep).name; }
+      if (o.base.color.toUpperCase() === drop) o.base.color = keep;
+    }
+    merged++;
+  }
+  // neighbouring layers that now share a colour become one
+  for (const o of project.objects) {
+    for (let i = o.layers.length - 1; i > 0; i--) {
+      const a = o.layers[i - 1], b = o.layers[i];
+      if (a.color.toUpperCase() !== b.color.toUpperCase() || a.text || b.text) continue;
+      a.paths = P.union(movedPaths(a), movedPaths(b)); a.h = Math.max(a.h, b.h);
+      Object.assign(a, { dx: 0, dy: 0, rot: 0, scale: 1 }); touch(a);
+      o.layers.splice(i, 1);
+      if (sel.layerId === b.id) sel.layerId = a.id;
+    }
+  }
+  return merged;
+}
 function placeNew(o) {
   const n = project.objects.length;
   o.x = project.plate.w / 2 + (n % 3) * 12 * (n ? 1 : 0);
@@ -731,14 +842,14 @@ async function importFile(file) {
 function rasterOpts(opts) {
   const palette = opts.palMode === "mine" ? opts.palette : opts.palMode === "filament" ? FILAMENTS.map((f) => f.hex) : null;
   return { colors: opts.colors, palette: palette && palette.length ? palette : null, removeBg: opts.removeBg === "yes" ? true : opts.removeBg === "no" ? false : "auto",
-    clean: opts.clean, detail: opts.detail, smooth: opts.smooth, widthMm: opts.widthMm };
+    clean: opts.clean, detail: opts.detail, smooth: opts.smooth, widthMm: opts.widthMm, maxColors: opts.maxColors ?? settings.maxColors };
 }
 async function traceToObject(img, opts, name) {
   busy("Splitting colours and tracing outlines…");
   const res = await imageToLayers(img, rasterOpts(opts));
   if (!res.layers.length) throw new Error("no shapes found. Try more colours or keep the background.");
   // largest colour at the bottom of the stack
-  const o = newObject(name, res.layers, project.plate, {});
+  const o = newObject(name, res.layers, project.plate, { stackMode: settings.stack });
   if (!settings.base) o.base.on = false;
   applyStackStyle(o, settings.style);
   status(`Split into ${res.layers.length} colour layers${res.info.bgRemoved ? ", background dropped" : ""}.`);
@@ -749,13 +860,16 @@ function importSvgText(text, name) {
     const opts = defaultImportOpts();
     const res = svgToLayers(text, { widthMm: opts.widthMm });
     if (!res.layers.length) throw new Error("no filled shapes found in the SVG");
-    const o = newObject(name, res.layers, project.plate);
+    const o = newObject(name, res.layers, project.plate, { stackMode: settings.stack });
     if (!settings.base) o.base.on = false;
     applyStackStyle(o, settings.style);
     o.src = { kind: "svg", name, text: text.length < 1_500_000 ? text : null };
     o.importOpts = opts;
     addImported(o);
-    status(`${name}: ${res.layers.length} colour layers from the SVG.`);
+    const lim = opts.maxColors ?? settings.maxColors;
+    const merged = lim ? fitColours(lim) : 0;
+    if (merged) { commit(`Merged ${merged} colour${merged > 1 ? "s" : ""} to fit ${lim} slots`); refresh({ props: true }); }
+    status(`${name}: ${o.layers.length} colour layers from the SVG${merged ? `, ${merged} close colours merged to fit ${lim} slots` : ""}.`);
   } catch (err) { console.error(err); toast("Couldn't read that SVG: " + (err.message || err), 5000); }
 }
 function addImported(o) {
@@ -785,6 +899,7 @@ async function reloadColors() {
     if (!layers.length) throw new Error("no shapes found with these settings");
     const fresh = newObject(o.name, layers, project.plate);
     o.layers = fresh.layers;
+    if (o.src.kind === "svg" && (opts.maxColors ?? settings.maxColors)) fitColours(opts.maxColors ?? settings.maxColors);
     applyStackStyle(o, o.stackStyle || settings.style);
     sel.layerId = null;
     commit(`Re-split into ${o.layers.length} colours`); refresh({ props: true });
@@ -880,13 +995,15 @@ function renderSettings() {
     row("Start plate", `<select data-set="plate">${Object.entries(PLATES).filter(([k]) => k !== "custom").map(([k, v]) => `<option value="${k}" ${s.plate === k ? "selected" : ""}>${esc(v.label)}</option>`).join("")}</select>`) +
     row("Import width", `<input class="num" type="number" data-set="importWidth" value="${s.importWidth}" min="5" max="400" step="5"><span class="unit">mm</span>`) +
     row("Colours", `<select data-set="colors">${["auto", 2, 3, 4, 5, 6, 8, 10, 12, 16].map((n) => `<option value="${n}" ${String(s.colors) === String(n) ? "selected" : ""}>${n === "auto" ? "Auto" : n}</option>`).join("")}</select>`) +
+    row("Colour limit", `<select data-set="maxColors">${[[4, "4 (one AMS lite)"], [8, "8"], [16, "16"], [0, "No limit"]].map(([v, l]) => `<option value="${v}" ${s.maxColors === v ? "selected" : ""}>${l}</option>`).join("")}</select>`) +
+    row("Stacking", `<select data-set="stack">${[["bands", "Bands (fewest swaps)"], ["inlay", "Inlay (flat sides, many swaps)"]].map(([v, l]) => `<option value="${v}" ${s.stack === v ? "selected" : ""}>${l}</option>`).join("")}</select>`) +
     row("Heights", `<select data-set="style">${[["flat", "Flat"], ["stepped", "Stepped"], ["tall", "Tall"]].map(([v, l]) => `<option value="${v}" ${s.style === v ? "selected" : ""}>${l}</option>`).join("")}</select>`) +
     row("", `<label class="chk"><input type="checkbox" data-set="base" ${s.base ? "checked" : ""}> Add a base plate to imports</label>`) +
     row("", `<label class="chk"><input type="checkbox" data-set="autosave" ${s.autosave ? "checked" : ""}> Remember the last project in this browser</label>`);
 }
 $("#settings-form").addEventListener("change", (e) => {
   const el = e.target, k = el.dataset.set; if (!k) return;
-  settings[k] = el.type === "checkbox" ? el.checked : el.type === "number" ? +el.value : k === "colors" && el.value !== "auto" ? +el.value : el.value;
+  settings[k] = el.type === "checkbox" ? el.checked : el.type === "number" || k === "maxColors" ? +el.value : k === "colors" && el.value !== "auto" ? +el.value : el.value;
   saveSettings();
   if (k === "plate" && !project.objects.length) { applyPlatePreset(settings.plate); view.setPlate(project.plate); view.frame(); hud(); }
   if (k === "autosave" && !el.checked) store.del("stacklite.autosave");
