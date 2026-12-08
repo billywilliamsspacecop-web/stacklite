@@ -96,16 +96,19 @@ function meshBox(parts) {
 
 // prime tower: Studio prints a ~33 mm wide tower that grows ~45 mm back from
 // wipe_tower_y. Find a corner of the bed that is clear of every object.
-const TOWER_W = 33, TOWER_D = 45, TOWER_GAP = 11, EDGE = 3;
+// HueLite learned on a real A1 that the tower needs 60 mm of room behind
+// wipe_tower_y plus the 3 mm edge, or Studio's send-to-printer check refuses
+// the file ("G-code outside of the printable area"); the back row starts there.
+const TOWER_W = 33, TOWER_D = 45, TOWER_ROOM = 60, TOWER_GAP = 11, EDGE = 3;
 export function towerSpot(objects, bed) {
   const boxes = objects.map((o) => o.box);
   const clear = (x, y) => boxes.every((b) => x + TOWER_W + TOWER_GAP < b[0] || x - TOWER_GAP > b[3] || y + TOWER_D + TOWER_GAP < b[1] || y - TOWER_GAP > b[4]);
   const xs = [], ys = [];
   for (let x = bed - TOWER_W - EDGE; x >= EDGE; x -= 4) xs.push(x);
-  for (let y = bed - TOWER_D - 15; y >= EDGE; y -= 4) ys.push(y);
+  for (let y = bed - TOWER_ROOM - EDGE; y >= EDGE; y -= 4) ys.push(y);
   // prefer the back right, then the back, then the right, then anywhere
   for (const y of ys) for (const x of xs) if (clear(x, y)) return { x, y, fits: true };
-  return { x: bed - TOWER_W - EDGE, y: bed - TOWER_D - 15, fits: false };
+  return { x: bed - TOWER_W - EDGE, y: bed - TOWER_ROOM - EDGE, fits: false };
 }
 
 function modelXml(name, objects) {

@@ -139,7 +139,9 @@ export function solveObject(obj, print) {
     const m = Math.max(0, B.margin);
     let paths;
     const cx = (bb.x0 + bb.x1) / 2, cy = (bb.y0 + bb.y1) / 2;
-    if (B.shape === "silhouette") paths = P.offset(P.outers(P.offset(all, 0.6)), Math.max(0.01, m - 0.6));
+    // grow 0.6 mm to bridge small gaps, then come back to the margin asked for
+    // (a 0 mm margin used to leave a 0.6 mm lip round the bottom)
+    if (B.shape === "silhouette") paths = P.offset(P.outers(P.offset(all, 0.6)), m - 0.6);
     else if (B.shape === "rect") paths = [P.rectPath(bb.w + 2 * m, bb.h + 2 * m, cx, cy)];
     else if (B.shape === "rounded") paths = P.roundRect(bb.w + 2 * m, bb.h + 2 * m, B.radius, cx, cy);
     else if (B.shape === "circle") paths = [P.circlePath(Math.hypot(bb.w, bb.h) / 2 + m, cx, cy)];
