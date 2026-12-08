@@ -143,6 +143,7 @@ export function solveObject(obj, print) {
     // (a 0 mm margin used to leave a 0.6 mm lip round the bottom)
     if (B.shape === "silhouette") paths = P.offset(P.outers(P.offset(all, 0.6)), m - 0.6);
     else if (B.shape === "rect") paths = [P.rectPath(bb.w + 2 * m, bb.h + 2 * m, cx, cy)];
+    else if (B.shape === "square") { const side = Math.max(bb.w, bb.h) + 2 * m; paths = [P.rectPath(side, side, cx, cy)]; }
     else if (B.shape === "rounded") paths = P.roundRect(bb.w + 2 * m, bb.h + 2 * m, B.radius, cx, cy);
     else if (B.shape === "circle") paths = [P.circlePath(Math.hypot(bb.w, bb.h) / 2 + m, cx, cy)];
     else if (B.shape === "hexagon") paths = [P.transform([P.polyPath(6, Math.hypot(bb.w, bb.h) / 2 / Math.cos(Math.PI / 6) + m, 0)], (x, y) => [x + cx, y + cy])[0]];

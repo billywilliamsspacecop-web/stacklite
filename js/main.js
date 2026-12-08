@@ -349,7 +349,7 @@ function objectProps(o) {
           (isBands(o) ? "" : other.swaps < plan.swaps ? `<div class="btns"><button class="btn" data-act="use-bands">Use bands (${other.swaps} swaps)</button></div>` : "");
       })()) +
     sect("BASE PLATE", row("", chk("obj.base.on", b.on, "Print a base under the layers")) +
-      (b.on ? row("Shape", `<select data-bind="obj.base.shape">${[["silhouette", "Follow the outline"], ["rect", "Rectangle"], ["rounded", "Rounded rectangle"], ["circle", "Circle"], ["hexagon", "Hexagon"]].map(([v, l]) => `<option value="${v}" ${b.shape === v ? "selected" : ""}>${l}</option>`).join("")}</select>`) +
+      (b.on ? row("Shape", `<select data-bind="obj.base.shape">${[["silhouette", "Follow the outline"], ["rect", "Rectangle"], ["square", "Square"], ["rounded", "Rounded rectangle"], ["circle", "Circle"], ["hexagon", "Hexagon"]].map(([v, l]) => `<option value="${v}" ${b.shape === v ? "selected" : ""}>${l}</option>`).join("")}</select>`) +
         row("Margin", num("obj.base.margin", b.margin, { step: 0.5, min: 0 })) +
         row("Thickness", num("obj.base.height", b.height, { step: 0.2, min: 0.2 })) +
         (b.shape === "rounded" ? row("Corner", num("obj.base.radius", b.radius, { step: 1, min: 0 })) : "") +
