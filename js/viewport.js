@@ -4,7 +4,7 @@
 import * as THREE from "../vendor/three.module.min.js";
 import { OrbitControls } from "../vendor/OrbitControls.js";
 import { TransformControls } from "../vendor/TransformControls.js";
-import { partGeometry } from "./geometry.js";
+import { partGeometry, toShapes } from "./geometry.js";
 import { solveObject } from "./model.js";
 import { displayMesh } from "./mesh.js";
 
@@ -133,10 +133,11 @@ export class Viewport {
       if (o.kind === "mesh") this._meshSelection(it, o);
     }
     for (const [id, it] of this.items) if (!live.has(id)) { this._dispose(it); this.objGroup.remove(it.group); this.items.delete(id); }
+    this._caps();
     this.select(sel);
     this.dirty();
   }
-  _dispose(it) { for (const m of it.meshes) { m.geometry.dispose(); for (const mt of [].concat(m.material)) mt.dispose(); } it.meshes = []; it.group.clear(); }
+  _dispose(it) { this._dropCaps(it); for (const m of it.meshes) { m.geometry.dispose(); for (const mt of [].concat(m.material)) mt.dispose(); } it.meshes = []; it.group.clear(); }
   _rebuild(it, solved, o) {
     this._dispose(it);
     if (o && o.kind === "mesh") return this._buildModel(it, solved, o);
@@ -356,7 +357,38 @@ export class Viewport {
     this.clipPlane.constant = z == null ? 1e6 : z;
     this.renderer.localClippingEnabled = z != null;
     for (const it of this.items.values()) for (const m of it.meshes) for (const mt of [].concat(m.material)) { mt.clippingPlanes = z != null ? [this.clipPlane] : null; mt.needsUpdate = true; }
+    this._caps();
     this.dirty();
+  }
+  /** Solid flat faces where the slicer cuts each layer part, so a cut reads as
+   *  filled plastic instead of the hollow inside of the mesh (whose coincident
+   *  back faces z-fight into a staircase, worst on phones). */
+  _caps() {
+    for (const it of this.items.values()) {
+      const z = this.clipZ, o = it.group.userData.obj;
+      const key = z == null || (o && o.kind === "mesh") ? null : `${z}|${it.solved ? it.meshes.length : 0}`;
+      if (it.capKey === key && it.solved === it.capSolved) continue;
+      this._dropCaps(it);
+      it.capKey = key; it.capSolved = it.solved;
+      if (key == null) continue;
+      const cut = z - 1e-3;
+      for (const m of it.meshes) {
+        const part = m.userData.part;
+        if (!part || part.kind === "mesh" || !(part.z0 < cut && part.z0 + part.h > cut)) continue;
+        const shapes = toShapes(part.paths);
+        if (!shapes.length) continue;
+        const geo = new THREE.ShapeGeometry(shapes, 1);
+        geo.translate(0, 0, cut);
+        const cap = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: new THREE.Color(part.color), roughness: 0.58, metalness: 0, side: THREE.DoubleSide }));
+        cap.raycast = () => {};
+        cap.userData.cap = true;
+        it.group.add(cap); (it.caps ||= []).push(cap);
+      }
+    }
+  }
+  _dropCaps(it) {
+    for (const c of it.caps || []) { c.geometry.dispose(); c.material.dispose(); it.group.remove(c); }
+    it.caps = []; it.capKey = undefined;
   }
 
   // ---------- camera ----------
