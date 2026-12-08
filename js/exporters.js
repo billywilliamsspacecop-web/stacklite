@@ -303,7 +303,10 @@ export async function saveFile(filename, data) {
     const res = await cap.save({ filename, data });
     return res.status;
   }
-  const blob = data instanceof Blob ? data : new Blob([data]);
+  // a typed Blob, so a phone browser keeps the .3mf name instead of making it .bin
+  const ext = filename.split(".").pop().toLowerCase();
+  const type = { "3mf": "model/3mf", stl: "model/stl", zip: "application/zip", svg: "image/svg+xml", json: "application/json", txt: "text/plain" }[ext] || "application/octet-stream";
+  const blob = data instanceof Blob ? data : new Blob([data], { type });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url; a.download = filename; document.body.appendChild(a); a.click(); a.remove();
