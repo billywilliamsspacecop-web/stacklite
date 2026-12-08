@@ -338,6 +338,8 @@ function objectProps(o) {
       (wb ? `<p class="note">Footprint ${r2(wb.x1 - wb.x0)} × ${r2(wb.y1 - wb.y0)} mm, ${r2(wb.z1)} mm tall.</p>` : "") +
       `<div class="btns"><button class="btn" data-act="center">Centre</button><button class="btn" data-act="fit">Fit to plate</button><button class="btn" data-act="duplicate">Duplicate</button><button class="btn danger" data-act="delete-obj">Delete</button></div>`) +
     sect("STACK", row("Stacking", seg("obj.stackMode", o.stackMode || "inlay", [["bands", "Bands"], ["inlay", "Inlay"]]), "Bands: each colour sits on top of the one below, so the printer only swaps filament between bands. Inlay: every colour runs up from the base, which swaps on every layer") +
+      (isBands(o) ? row("", chk("obj.outerWalls", !!o.outerWalls, "Colour the outer walls"), "Each colour also runs down its own outside edge, so the sides show the right colour. Costs extra swaps on the layers under it") +
+        (o.outerWalls ? row("Wall width", num("obj.wallW", o.wallW || 0.8, { step: 0.4, min: 0.4 })) : "") : "") +
       row("Heights", seg("stack", o.stackStyle || "", isBands(o) ? [["thin", "Thin"], ["stepped", "Stepped"], ["tall", "Tall"]] : [["flat", "Flat"], ["stepped", "Stepped"], ["tall", "Tall"]]), isBands(o) ? "Band thickness: thin 0.24 mm, stepped 0.4 mm, tall 0.8 mm per colour" : "Starting heights for every layer") +
       (isBands(o) ? "" : row("", chk("obj.knockout", o.knockout, "Upper colours cut through lower ones"), "Each spot gets one colour, so layers never print inside each other") +
       row("Overlap", num("obj.gap", o.gap, { step: 0.05, min: 0, max: 1 }), "Lower layers reach this far under the ones above, so no gaps show between colours")) +

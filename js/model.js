@@ -85,7 +85,7 @@ const cache = new WeakMap();
  */
 export function solveObject(obj, print) {
   if (obj.kind === "mesh") return solveMesh(obj);
-  const sig = JSON.stringify([obj.mirror, obj.knockout, obj.gap, obj.stackMode, obj.base, print,
+  const sig = JSON.stringify([obj.mirror, obj.knockout, obj.gap, obj.stackMode, obj.base, print, obj.outerWalls || false, obj.wallW || 0,
     obj.layers.map((l) => [l.id, l.visible, l.h, l.z, l.grow, l.edge, l.edgeSize, l.outline, l.color, l.dx, l.dy, l.rot, l.scale, l._v || 0])]);
   const c = cache.get(obj);
   if (c && c.sig === sig) return c.out;
@@ -174,7 +174,7 @@ export function solveObject(obj, print) {
       }
       const { z0, top } = bandAt[gi];
       if (!p.length) return;
-      parts.push({ kind: "layer", layerId: l.id, name: l.name, color: l.color, paths: p, z0, h: Math.max(print.layer, +(top - z0).toFixed(4)), edge: l.edge, edgeSize: l.edgeSize, band: true });
+      parts.push({ kind: "layer", layerId: l.id, name: l.name, color: l.color, paths: p, z0, h: Math.max(print.layer, +(top - z0).toFixed(4)), edge: l.edge, edgeSize: l.edgeSize, band: true, gi: groupOf[i] });
       return;
     }
     if (!p.length) return;
@@ -182,6 +182,28 @@ export function solveObject(obj, print) {
     const top = snap(z0 + Math.max(0.05, l.h));
     parts.push({ kind: "layer", layerId: l.id, name: l.name, color: l.color, paths: p, z0, h: Math.max(print.layer, top - z0), edge: l.edge, edgeSize: l.edgeSize });
   });
+  // coloured outer walls (bands only): each upper colour also runs down its own
+  // outside edge to the base, as a thin ring, so the side of a bar shows its own
+  // colour and not the bands under it. The inside stays the lower colours, so
+  // only the layers that hold a wall ring pick up extra swaps.
+  if (bands && obj.outerWalls && groups.length > 1 && bandAt[0]) {
+    const w = Math.max(print.nozzle, +obj.wallW || 0.8);
+    const U = P.union(shaped.flat());
+    const ring = P.diff(U, P.offset(U, -w, "miter"));
+    const tidy = (p) => P.clean(P.offset(P.offset(p, 0.005, "miter"), -0.005, "miter"), 0.002);
+    const z0 = bandAt[0].z0;
+    for (let gi = 1; gi < groups.length; gi++) {
+      if (!bandAt[gi]) continue;
+      const top = bandAt[gi].z0;
+      if (top - z0 < print.layer - 1e-6) continue;
+      const own = P.union(groups[gi].flatMap((i) => shaped[i]));
+      const wall = tidy(P.inter(ring, own));
+      if (!wall.length) continue;
+      for (const part of parts) if (part.band && part.gi < gi) part.paths = P.diff(part.paths, wall);
+      const l = vis[groups[gi][0]];
+      parts.push({ kind: "layer", layerId: l.id, name: `${l.name} edge`, color: l.color, paths: wall, z0, h: +(top - z0).toFixed(4), edge: "none", edgeSize: 0, wall: true });
+    }
+  }
   const out = { parts, bounds: bb, baseTop };
   cache.set(obj, { sig, out });
   return out;
