@@ -286,3 +286,11 @@ button.tile:hover { border-color: var(--peach); }
 .cols3 > div { background: var(--well); border: 1px solid var(--line); padding: 6px 8px; display: flex; flex-direction: column; }
 .cols3 b { font: 700 20px/1.1 var(--display); color: var(--peach); }
 .cols3 span { font-size: 10px; color: var(--muted); letter-spacing: .06em; text-transform: uppercase; }
+
+/* back plate designer */
+.back-preview { display: block; width: 100%; max-width: 300px; aspect-ratio: 1; margin: 0 auto 6px; border: 1px solid var(--line2); background: #121211; }
+.back-gal { display: grid; grid-template-columns: repeat(auto-fill, minmax(78px, 1fr)); gap: 6px; margin-top: 8px; max-height: 340px; overflow-y: auto; }
+.back-tile { display: flex; flex-direction: column; align-items: stretch; gap: 3px; padding: 3px; background: var(--bg); border: 1px solid var(--line2); color: var(--muted); font-size: 10px; text-align: left; }
+.back-tile canvas { width: 100%; aspect-ratio: 1; display: block; }
+.back-tile span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.back-tile.on { border-color: var(--accent); color: var(--text); box-shadow: inset 0 0 0 1px var(--accent); }

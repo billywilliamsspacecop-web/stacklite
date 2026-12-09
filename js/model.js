@@ -5,6 +5,7 @@
 import * as P from "./clip.js";
 import { nearestFilament, luminance } from "./colors.js";
 import { solveMesh, meshWorldBounds, packMesh, unpackMesh } from "./mesh.js";
+import { backArt, BACK_DEFAULTS } from "./backplate.js";
 
 export const APP_NAME = "StackLite";
 
@@ -41,6 +42,7 @@ export function newObject(name, layers, plate, over = {}) {
     x: plate.w / 2, y: plate.d / 2, rot: 0, scale: 1, mirror: false,
     knockout: true, gap: 0.15, stackMode: "bands",
     base: { on: true, shape: "silhouette", margin: 3, height: 1.6, color: bottom, radius: 4, loop: false, loopD: 5 },
+    back: { ...BACK_DEFAULTS },
     layers: layers.map((l) => newLayer({ name: l.name, color: l.color, paths: l.paths })),
     ...over,
   };
@@ -85,7 +87,7 @@ const cache = new WeakMap();
  */
 export function solveObject(obj, print) {
   if (obj.kind === "mesh") return solveMesh(obj);
-  const sig = JSON.stringify([obj.mirror, obj.knockout, obj.gap, obj.stackMode, obj.base, print, obj.outerWalls || false, obj.wallW || 0,
+  const sig = JSON.stringify([obj.mirror, obj.knockout, obj.gap, obj.stackMode, obj.base, obj.back && obj.back.on ? obj.back : 0, print, obj.outerWalls || false, obj.wallW || 0,
     obj.layers.map((l) => [l.id, l.visible, l.h, l.z, l.grow, l.edge, l.edgeSize, l.outline, l.color, l.dx, l.dy, l.rot, l.scale, l._v || 0])]);
   const c = cache.get(obj);
   if (c && c.sig === sig) return c.out;
@@ -133,7 +135,7 @@ export function solveObject(obj, print) {
   const all = P.union(finals.flat());
   const bb = P.bounds(all);
   // base plate
-  let baseTop = 0;
+  let baseTop = 0, backThin = Infinity;
   if (obj.base.on && bb) {
     const B = obj.base;
     const m = Math.max(0, B.margin);
@@ -155,7 +157,18 @@ export function solveObject(obj, print) {
     }
     if (paths && paths.length) {
       const h = snap(B.height);
-      parts.push({ kind: "base", name: "Base", color: B.color, paths, z0: 0, h, edge: "none", edgeSize: 0 });
+      // back plate: line art inlaid into the bottom of the base, in its own filament
+      const K = obj.back;
+      const d = K && K.on ? snap(print.first + Math.max(0, (K.layers | 0) - 1) * print.layer) : 0;
+      const ba = K && K.on && h - d >= print.layer - 1e-6 ? backArt(paths, K) : null;
+      const art = ba ? ba.art : [];
+      backThin = ba ? ba.thinnest : Infinity;
+      if (art.length) {
+        const under = P.diff(paths, art);
+        if (under.length) parts.push({ kind: "base", name: "Base under the art", color: B.color, paths: under, z0: 0, h: d, edge: "none", edgeSize: 0 });
+        parts.push({ kind: "back", name: "Back art", color: K.color, paths: art, z0: 0, h: d, edge: "none", edgeSize: 0 });
+        parts.push({ kind: "base", name: "Base", color: B.color, paths, z0: d, h: +(h - d).toFixed(4), edge: "none", edgeSize: 0 });
+      } else parts.push({ kind: "base", name: "Base", color: B.color, paths, z0: 0, h, edge: "none", edgeSize: 0 });
       baseTop = h;
     }
   }
@@ -204,7 +217,7 @@ export function solveObject(obj, print) {
       parts.push({ kind: "layer", layerId: l.id, name: `${l.name} edge`, color: l.color, paths: wall, z0, h: +(top - z0).toFixed(4), edge: "none", edgeSize: 0, wall: true });
     }
   }
-  const out = { parts, bounds: bb, baseTop };
+  const out = { parts, bounds: bb, baseTop, backThin };
   cache.set(obj, { sig, out });
   return out;
 }
@@ -334,6 +347,6 @@ export function deserialize(text) {
   const base = newProject();
   return {
     ...base, ...p, plate: { ...base.plate, ...p.plate }, print: { ...base.print, ...p.print },
-    objects: p.objects.map((o) => o.kind === "mesh" ? { ...o, layers: [], base: { ...newObject("x", [], base.plate).base, on: false }, mesh: unpackMesh(o.mesh) } : ({ ...o, base: { ...newObject("x", [], base.plate).base, ...o.base }, layers: o.layers.map((l) => ({ ...newLayer(), ...l, paths: P.unpack(l.paths || []) })) })),
+    objects: p.objects.map((o) => o.kind === "mesh" ? { ...o, layers: [], base: { ...newObject("x", [], base.plate).base, on: false }, mesh: unpackMesh(o.mesh) } : ({ ...o, base: { ...newObject("x", [], base.plate).base, ...o.base }, back: { ...BACK_DEFAULTS, ...o.back }, layers: o.layers.map((l) => ({ ...newLayer(), ...l, paths: P.unpack(l.paths || []) })) })),
   };
 }

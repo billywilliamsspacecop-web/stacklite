@@ -8,6 +8,7 @@ import { readModel, selectFrom, selectColour, selectFacing, growSet, brushPick, 
 import { FILAMENTS, nearestFilament, parsePalette, hexDelta, luminance } from "./colors.js";
 import { fileToImage, imageToLayers, svgToLayers } from "./trace.js";
 import { Viewport } from "./viewport.js";
+import { DESIGNS, GROUPS, designById, drawThumb, thinnestVerdict, BACK_DEFAULTS, WEIGHT_MIN, WEIGHT_MAX, ZOOM_MIN, ZOOM_MAX, SHIFT_MAX } from "./backplate.js";
 import { exportAs, insideClaude } from "./exporters.js";
 import { FONTS, defaultText, loadFont, layoutText, readFontFile } from "./text.js";
 
@@ -265,6 +266,7 @@ function outliner() {
       rows.push(`<div class="ol-row layer${sel.layerId === l.id ? " sel" : ""}" data-obj="${o.id}" data-layer="${l.id}"><span class="sw" style="background:${esc(l.color)}"></span><span class="nm">${esc(l.name)}</span><span class="meta">${meta}</span><button class="eye${l.visible ? "" : " off"}" data-act="eye" title="Show or hide">◉</button></div>`);
     }
     if (o.base.on) rows.push(`<div class="ol-row layer" data-obj="${o.id}" data-base="1"><span class="sw" style="background:${esc(o.base.color)}"></span><span class="nm">Base · ${esc(o.base.shape)}</span><span class="meta">0–${r2(snapper(project.print)(o.base.height))}</span><span class="eye"></span></div>`);
+    if (o.base.on && o.back?.on) rows.push(`<div class="ol-row layer" data-obj="${o.id}" data-back="1"><span class="sw" style="background:${esc(o.back.color)}"></span><span class="nm">Back · ${esc(designById(o.back.design)?.name || "design")}</span><span class="meta">underside</span><span class="eye"></span></div>`);
   }
   el.innerHTML = rows.join("");
 }
@@ -289,6 +291,7 @@ $("#outliner").addEventListener("click", (e) => {
   sel = { objId: o.id, layerId: row.dataset.layer || null };
   if (row.dataset.layer) ptab = "layer"; else ptab = ptab === "layer" ? "object" : ptab;
   const g = curGroup(); if (g) setFaces(o, g.tris);
+  if (row.dataset.back) ptab = "back";
   if (row.dataset.base) { ptab = "object"; setTimeout(() => $("#sect-base")?.scrollIntoView({ block: "start" }), 0); }
   expanded.add(o.id);
   refresh({ props: true });
@@ -318,8 +321,10 @@ function renderProps() {
   else if (ptab === "layer") html = curLayer() ? layerProps(o, curLayer()) : o ? `<div class="sect"><p class="note">Pick a layer in the outliner, or click the object again in the view to pick the layer under the pointer.</p></div>${layerList(o)}` : noSel();
   else if (ptab === "colors") html = colorProps(o);
   else if (ptab === "print") html = printProps();
+  else if (ptab === "back") html = backProps(o);
   el.innerHTML = html;
   el.scrollTop = scrollTop;
+  if (ptab === "back") paintBack(o);
 }
 const noSel = () => sect("NOTHING SELECTED", `<p class="note">Import a logo or icon (PNG, JPG, WebP or SVG) and it is split by colour into layers you can lift, shape and print. Import a 3D model (3MF, STL or OBJ) and it keeps every triangle, with its colours, to pick apart and repaint. Or add a shape from the Add menu.</p><div class="btns"><button class="btn primary" data-act="open">Import a file</button><button class="btn" data-act="sample">Sample logo</button></div>`);
 
@@ -357,7 +362,8 @@ function objectProps(o) {
         (b.shape === "rounded" ? row("Corner", num("obj.base.radius", b.radius, { step: 1, min: 0 })) : "") +
         row("Colour", colourCtl("obj.base.color", b.color)) + swatches("obj.base.color") +
         row("", chk("obj.base.loop", b.loop, "Keychain loop")) +
-        (b.loop ? row("Hole", num("obj.base.loopD", b.loopD, { step: 0.5, min: 2 })) : "") : ""), "sect-base") +
+        (b.loop ? row("Hole", num("obj.base.loopD", b.loopD, { step: 0.5, min: 2 })) : "") +
+        `<div class="btns"><button class="btn" data-ptab="back">${o.back?.on ? "Back plate: " + esc(designById(o.back.design)?.name || "on") : "Add a back plate design"}</button></div>` : ""), "sect-base") +
     layerList(o);
 }
 function layerList(o) {
@@ -750,6 +756,109 @@ $("#props").addEventListener("click", (e) => {
   }
 });
 
+// ---------------- back plate ----------------
+// The Print-Brick back-plate designer: pick a line-art design, tune it, and it
+// prints inlaid into the bottom of the base in its own filament.
+const backUI = { group: null };
+function backProps(o) {
+  if (!o) return noSel();
+  if (isMesh(o)) return sect("BACK PLATE", `<p class="note">Back plate designs go on StackLite's own base plates. Pick an imported logo, text or shape to give it one.</p>`);
+  const K = (o.back ||= { ...BACK_DEFAULTS }), b = o.base, pr = project.print, snap = snapper(pr);
+  const depth = snap(pr.first + Math.max(0, (K.layers | 0) - 1) * pr.layer), baseH = snap(b.height);
+  const tooThin = b.on && baseH - depth < pr.layer - 1e-6;
+  const d = designById(K.design) || DESIGNS[0];
+  const group = backUI.group && GROUPS.includes(backUI.group) ? backUI.group : d ? d.group : GROUPS[0];
+  const list = DESIGNS.filter((x) => x.group === group);
+  const pos = d ? DESIGNS.indexOf(d) : 0;
+  let html = sect("BACK PLATE", `<p class="note">Line art on the underside of the base, printed in the first ${(K.layers | 0) === 2 ? "two layers" : "layer"} in its own colour. Turn the print over left to right and it reads the right way round.</p>` +
+    row("", chk("obj.back.on", K.on, "Put a design on the back")) +
+    (!b.on ? `<p class="note warn">This object has no base plate, so there is nowhere for the art to go.</p><div class="btns"><button class="btn primary" data-back-act="base-on">Add a base plate</button></div>` : "") +
+    (K.on && tooThin ? `<p class="note warn">The base is ${r2(baseH)} mm, too thin to hold ${r2(depth)} mm of art with a layer of base over it.</p><div class="btns"><button class="btn primary" data-back-act="base-thicker">Make the base ${r2(snap(depth + pr.layer))} mm</button></div>` : ""));
+  if (!K.on || !b.on) return html + backGallery(o, K, group, list, d, pos);
+  html += sect("AS SEEN FROM THE BACK", `<canvas id="back-preview" class="back-preview" width="520" height="520"></canvas>` +
+    `<div class="btns"><button class="btn" data-act="view-bottom">Look underneath in 3D</button></div>`);
+  html += backGallery(o, K, group, list, d, pos);
+  const range = (key, label, min, max, step, val, unit) => row(label, `<input type="range" data-back="${key}" min="${min}" max="${max}" step="${step}" value="${val}"><span class="unit" data-back-out="${key}">${val}${unit}</span>`);
+  html += sect("ADJUST", range("weight", "Line weight", WEIGHT_MIN, WEIGHT_MAX, 0.05, K.weight, "×") +
+    range("zoom", "Zoom", ZOOM_MIN, ZOOM_MAX, 0.05, K.zoom, "×") +
+    range("sx", "Shift X, mm", -SHIFT_MAX, SHIFT_MAX, 1, K.sx, "") +
+    range("sy", "Shift Y, mm", -SHIFT_MAX, SHIFT_MAX, 1, K.sy, "") +
+    row("Variation", num("obj.back.seed", K.seed, { step: 1, min: 0 }), "Each number draws the design a little differently") +
+    `<div class="btns"><button class="btn" data-back-act="seed">New variation</button>${K.zoom !== 1 || K.sx || K.sy ? `<button class="btn" data-back-act="reset-view">Reset zoom and shift</button>` : ""}</div>` +
+    (() => {
+      const thin = solveObject(o, pr).backThin, v = thinnestVerdict(thin);
+      return `<p class="note${v.level === "ok" ? "" : " " + v.level}">Thinnest line ${thin < Infinity ? r2(thin) + " mm" : "n/a"}: ${v.text}</p>`;
+    })());
+  const one = { ...project, objects: [o] };
+  const withArt = swapPlan(one), without = swapPlan({ ...project, objects: [{ ...o, back: { ...K, on: false } }] });
+  html += sect("PRINT", row("Colour", colourCtl("obj.back.color", K.color)) + swatches("obj.back.color") +
+    row("Depth", seg("obj.back.layers", K.layers | 0 || 1, [[1, `1 layer · ${r2(pr.first)} mm`], [2, `2 layers · ${r2(snap(pr.first + pr.layer))} mm`]]), "One layer is enough to read; two gives a stronger colour over a dark base") +
+    row("", chk("obj.back.border", K.border, "Border line round the edge")) +
+    row("Edge gap", num("obj.back.edge", K.edge, { step: 0.2, min: 0.4 }), "Keeps the art off the rim, where the first layer spreads") +
+    `<p class="note">The art adds about <b>${Math.max(0, withArt.swaps - without.swaps)}</b> filament swap${withArt.swaps - without.swaps === 1 ? "" : "s"} (${withArt.swaps} in all), all in the first ${(K.layers | 0) === 2 ? "two layers" : "layer"}. Pick a colour already in the print and it uses no extra AMS slot.</p>`);
+  return html;
+}
+function backGallery(o, K, group, list, d, pos) {
+  return sect("DESIGN", row("Theme", `<select data-back-group="1">${GROUPS.map((g) => `<option ${g === group ? "selected" : ""}>${esc(g)}</option>`).join("")}</select>`) +
+    (d ? `<p class="note"><b>${esc(d.name)}</b>${d.note ? ` · ${esc(d.note)}` : ""} <span class="unit">${pos + 1} of ${DESIGNS.length}</span></p>` : "") +
+    `<div class="btns"><button class="btn" data-back-act="prev">◀ Previous</button><button class="btn" data-back-act="next">Next ▶</button></div>` +
+    `<div class="back-gal">${list.map((x) => `<button class="back-tile${x.id === K.design ? " on" : ""}" data-back-design="${esc(x.id)}" title="${esc(x.name)}"><canvas width="96" height="96" data-thumb="${esc(x.id)}"></canvas><span>${esc(x.name)}</span></button>`).join("")}</div>`);
+}
+let thumbJob = 0;
+function paintBack(o) {
+  if (!o || isMesh(o)) return;
+  const K = o.back || BACK_DEFAULTS, bg = o.base.color, ink = K.color;
+  // gallery tiles, a few per frame so the panel stays responsive
+  const tiles = $$("#props canvas[data-thumb]"), job = ++thumbJob;
+  let i = 0;
+  const step = () => {
+    if (job !== thumbJob) return;
+    const t0 = performance.now();
+    while (i < tiles.length && performance.now() - t0 < 12) { const c = tiles[i++]; drawThumb(c, c.dataset.thumb, { seed: K.seed, weight: K.weight, ink, bg }); }
+    if (i < tiles.length) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+  // the real first layer, seen from underneath (turned over left to right)
+  const cv = $("#back-preview"); if (!cv) return;
+  const parts = solveObject(o, project.print).parts.filter((p) => p.z0 < 1e-6 && (p.kind === "base" || p.kind === "back"));
+  const all = parts.flatMap((p) => p.paths), bb = P.bounds(all);
+  const g = cv.getContext("2d");
+  g.fillStyle = "#121211"; g.fillRect(0, 0, cv.width, cv.height);
+  if (!bb) return;
+  const k = (cv.width - 24) / Math.max(bb.w, bb.h), ox = (cv.width - bb.w * k) / 2, oy = (cv.height - bb.h * k) / 2;
+  for (const p of parts) {
+    const path = new Path2D();
+    for (const ring of p.paths) ring.forEach((q, j) => { const u = ox + (bb.x1 - q.X / P.S) * k, v = oy + (bb.y1 - q.Y / P.S) * k; j ? path.lineTo(u, v) : path.moveTo(u, v); });
+    g.fillStyle = p.color; g.fill(path, "evenodd");
+  }
+}
+function setBack(o, change, msg) {
+  o.back = { ...(o.back || BACK_DEFAULTS), ...change };
+  commit(msg); refresh({ props: true });
+}
+$("#props").addEventListener("input", (e) => {
+  const el = e.target;
+  if (el.dataset.back) { const out = $(`#props [data-back-out="${el.dataset.back}"]`); if (out) out.textContent = el.value + (el.dataset.back === "sx" || el.dataset.back === "sy" ? "" : "×"); }
+});
+$("#props").addEventListener("change", (e) => {
+  const el = e.target, o = curObj(); if (!o) return;
+  if (el.dataset.back) setBack(o, { [el.dataset.back]: +el.value }, "Back plate adjusted");
+  if (el.dataset.backGroup) { backUI.group = el.value; const first = DESIGNS.find((x) => x.group === el.value); if (first) setBack(o, { design: first.id }, `Back plate: ${first.name}`); else renderProps(); }
+});
+$("#props").addEventListener("click", (e) => {
+  const o = curObj(); if (!o || isMesh(o)) return;
+  const t = e.target.closest("[data-back-design]");
+  if (t) { const d = designById(t.dataset.backDesign); setBack(o, { design: t.dataset.backDesign, on: true }, `Back plate: ${d?.name || ""}`); return; }
+  const a = e.target.closest("[data-back-act]"); if (!a) return;
+  const K = o.back || BACK_DEFAULTS, i = Math.max(0, DESIGNS.findIndex((x) => x.id === K.design));
+  const act = a.dataset.backAct;
+  if (act === "prev" || act === "next") { const d = DESIGNS[(i + (act === "next" ? 1 : -1) + DESIGNS.length) % DESIGNS.length]; backUI.group = d.group; setBack(o, { design: d.id }, `Back plate: ${d.name}`); }
+  else if (act === "seed") setBack(o, { seed: ((K.seed | 0) + 1 + Math.floor(Math.random() * 9998)) % 10000 }, "New back plate variation");
+  else if (act === "reset-view") setBack(o, { zoom: 1, sx: 0, sy: 0 }, "Back plate zoom reset");
+  else if (act === "base-on") { o.base.on = true; o.base.height = Math.max(o.base.height, 1.6); commit("Base plate on"); refresh({ props: true }); }
+  else if (act === "base-thicker") { const pr = project.print, sn = snapper(pr); o.base.height = sn(sn(pr.first + Math.max(0, (K.layers | 0) - 1) * pr.layer) + pr.layer); commit("Base thickened for the back plate"); refresh({ props: true }); }
+});
+
 // ---------------- actions ----------------
 const ACTIONS = {
   new() { if (project.objects.length && !confirm("Start a new, empty plate? Unsaved changes stay in undo until you reload.")) return; project = newProject(); applyPlatePreset(settings.plate); sel = { objId: null, layerId: null }; view.setPlate(project.plate); commit("New plate"); refresh({ props: true }); view.frame(); },
@@ -790,7 +899,7 @@ const ACTIONS = {
     o.scale = Math.max(0.001, k >= 0.1 ? Math.floor(k * 100) / 100 : +k.toPrecision(2)); o.rot = 0; o.x = project.plate.w / 2; o.y = project.plate.d / 2;
     commit("Fitted to the plate"); refresh({ props: true }); view.frameSelection();
   },
-  "view-top"() { view.setView("top"); }, "view-front"() { view.setView("front"); }, "view-right"() { view.setView("right"); }, "view-persp"() { view.setView("persp"); },
+  "view-top"() { view.setView("top"); }, "view-bottom"() { view.setView("bottom"); }, "view-front"() { view.setView("front"); }, "view-right"() { view.setView("right"); }, "view-persp"() { view.setView("persp"); },
   ortho() { const on = view.camera !== view.ortho; view.useOrtho(on); $("#btn-ortho").classList.toggle("on", on); },
   "frame-sel"() { view.frameSelection(); }, "frame-all"() { view.frame(); },
   volume() { view.toggleVolume(!view.showVolume); },

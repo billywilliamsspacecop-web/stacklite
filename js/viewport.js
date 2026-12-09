@@ -26,6 +26,7 @@ export class Viewport {
     this.scene.add(new THREE.HemisphereLight(0xffffff, 0x3a3a34, 1.4));
     const key = new THREE.DirectionalLight(0xffffff, 1.6); key.position.set(-120, -200, 300); this.scene.add(key);
     const rim = new THREE.DirectionalLight(0xfff0e0, 0.6); rim.position.set(250, 300, 160); this.scene.add(rim);
+    const under = new THREE.DirectionalLight(0xffffff, 1.1); under.position.set(60, 90, -300); this.scene.add(under); // lights the underside for back plates
     this.plateGroup = new THREE.Group(); this.scene.add(this.plateGroup);
     this.objGroup = new THREE.Group(); this.scene.add(this.objGroup);
     this.helpers = new THREE.Group(); this.scene.add(this.helpers);
