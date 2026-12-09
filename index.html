@@ -13,12 +13,16 @@
   <header id="topbar">
     <div class="brand"><img src="assets/logo-clean.svg" alt=""><span data-appname>StackLite</span></div>
     <div class="menu" data-menu="file"><button>File</button><div class="drop">
-      <button data-act="new">New plate <kbd>Ctrl N</kbd></button>
+      <button data-act="new">New project <kbd>Ctrl N</kbd></button>
+      <button data-act="projects">Projects… <kbd>Ctrl ⇧ O</kbd></button>
       <button data-act="open">Import image, SVG or 3D model… <kbd>Ctrl O</kbd></button>
-      <button data-act="open-project">Open project…</button>
       <button data-act="sample">Add sample logo</button>
       <hr>
-      <button data-act="save-project">Save project <kbd>Ctrl S</kbd></button>
+      <button data-act="save-now">Save <kbd>Ctrl S</kbd></button>
+      <button data-act="save-copy">Save a copy…</button>
+      <button data-act="rename-project">Rename project…</button>
+      <button data-act="save-project">Download project file (.json)</button>
+      <button data-act="open-project">Open a project file…</button>
       <button data-act="export-3mf">Export 3MF for Bambu Studio <kbd>Ctrl E</kbd></button>
       <button data-act="export-stl">Export STL (one piece)</button>
       <button data-act="export-stl-colors">Export STL per colour</button>
@@ -126,6 +130,7 @@
   </aside>
 
   <footer id="status">
+    <button class="proj-chip" id="status-proj" data-act="projects" title="Projects"></button>
     <span class="msg" id="status-msg">Ready</span>
     <span id="status-stats"></span>
     <span class="hide-narrow">Drag: orbit · Right drag: pan · Wheel: zoom</span>
@@ -154,8 +159,8 @@
       <div class="btns">
         <button class="btn primary" data-act="open">Open image or SVG</button>
         <button class="btn" data-act="sample">Try the sample logo</button>
-        <button class="btn" data-act="continue" id="btn-continue" hidden>Continue last project</button>
         <button class="btn" data-act="new-go">Empty plate</button>
+        <button class="btn" data-act="projects" id="btn-projects">Projects</button>
       </div>
       <div class="recent" id="recent-note"></div>
     </div>
@@ -177,8 +182,25 @@
         <div class="tile-cap"><b>A1 plate</b> 250 mm work area, prime tower kept clear</div></div>
       <div class="tile"><div class="tile-art spools" data-spools></div><div class="tile-cap"><b>Colours</b> up to 16, snapped to Bambu PLA</div></div>
       <div class="tile ph"><div class="tile-art"><span>Gallery slot</span></div><div class="tile-cap"><b>Placeholder</b> your print photos can live here</div></div>
-      <div class="tile ph"><div class="tile-art"><span>Gallery slot</span></div><div class="tile-cap"><b>Placeholder</b> saved projects, coming later</div></div>
+      <button class="tile" data-act="projects"><div class="tile-art" id="tile-projects-art"><span class="ph-word">Projects</span></div><div class="tile-cap"><b>Projects</b> <span id="tile-projects-cap">everything you make is kept in this browser</span></div></button>
     </div>
+  </div>
+</section>
+
+<section class="page" id="page-projects" hidden>
+  <div class="typo" aria-hidden="true"><div class="ticks"></div><div class="lines" data-typo-lines></div></div>
+  <div class="page-inner wide">
+    <div class="banner sm"><div class="banner-type" aria-hidden="true">SAVED</div><div class="banner-art" aria-hidden="true"></div><div class="banner-text"><h2>Projects</h2><p class="lede">Every plate you work on is saved here as you go, in this browser. Open one to pick up where you left off.</p></div></div>
+    <div class="proj-bar">
+      <input type="search" id="proj-find" placeholder="Find a project" aria-label="Find a project">
+      <select id="proj-sort" aria-label="Sort"><option value="modified">Last changed</option><option value="name">Name</option><option value="created">Started</option></select>
+      <span class="spacer"></span>
+      <button class="btn" data-act="open-project">Open a project file…</button>
+      <button class="btn primary" data-act="new-go">New project</button>
+      <button class="btn" data-act="page-back">Back</button>
+    </div>
+    <div class="proj-grid" id="proj-grid"></div>
+    <p class="note" id="proj-note"></p>
   </div>
 </section>
 
@@ -212,7 +234,8 @@
         <kbd>7 · 1 · 3 · 0</kbd><span>Top, front, right, angled view</span>
         <kbd>5</kbd><span>Perspective / orthographic</span>
         <kbd>F · Home</kbd><span>Frame selection · frame plate</span>
-        <kbd>Ctrl O · Ctrl S · Ctrl E</kbd><span>Open · save project · export 3MF</span>
+        <kbd>Ctrl O · Ctrl S · Ctrl E</kbd><span>Import · save · export 3MF</span>
+        <kbd>Ctrl ⇧ O</kbd><span>Projects</span>
       </div>
       <p class="note">Click an object to select it, click it again to pick the colour layer under the pointer. Upper layers cut through the ones below, so every spot of the print has exactly one colour.</p>
       <p class="note">3D models (3MF, STL, OBJ): click once to select, then click again to pick faces by piece, smooth area or colour, or brush them. Picked faces can be painted, made into a part you move, turn and resize, split off, or deleted. Faces you don't touch export exactly as they came in.</p>

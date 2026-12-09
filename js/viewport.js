@@ -481,4 +481,42 @@ export class Viewport {
     this.render();
     return this.renderer.domElement.toDataURL("image/png");
   }
+  /** A small picture of what's on the plate for the Projects page, from a fixed
+   *  angle above the front, whatever the view is now. Resolves a Blob or null. */
+  thumb(w = 320, h = 240) {
+    const box = new THREE.Box3();
+    for (const it of this.items.values()) if (it.group.visible) box.expandByObject(it.group);
+    if (box.isEmpty()) return Promise.resolve(null);
+    const c = box.getCenter(new THREE.Vector3());
+    const r = Math.max(8, box.getBoundingSphere(new THREE.Sphere()).radius);
+    const fov = 30, cam = new THREE.PerspectiveCamera(fov, w / h, 1, 5000);
+    const fit = r / Math.sin(THREE.MathUtils.degToRad(Math.min(fov, fov * (w / h)) / 2));
+    cam.up.set(0, 0, 1);
+    cam.position.copy(c).addScaledVector(new THREE.Vector3(0.28, -0.62, 0.74).normalize(), fit * 1.02);
+    cam.lookAt(c);
+    const W = w * 2, H = h * 2;
+    const rt = new THREE.WebGLRenderTarget(W, H, { samples: 4 });
+    rt.texture.colorSpace = THREE.SRGBColorSpace;
+    const keep = [this.helpers.visible, this.tcHelper.visible, this.plateGroup.visible];
+    this.helpers.visible = false; this.tcHelper.visible = false;
+    const px = new Uint8Array(W * H * 4);
+    try {
+      this.renderer.setRenderTarget(rt);
+      this.renderer.render(this.scene, cam);
+      this.renderer.readRenderTargetPixels(rt, 0, 0, W, H, px);
+    } finally {
+      this.renderer.setRenderTarget(null);
+      [this.helpers.visible, this.tcHelper.visible, this.plateGroup.visible] = keep;
+      rt.dispose();
+      this.dirty();
+    }
+    // GL rows run bottom up; flip into a canvas, then halve for smooth edges
+    const big = document.createElement("canvas"); big.width = W; big.height = H;
+    const bctx = big.getContext("2d"), img = bctx.createImageData(W, H), row = W * 4;
+    for (let y = 0; y < H; y++) img.data.set(px.subarray((H - 1 - y) * row, (H - y) * row), y * row);
+    bctx.putImageData(img, 0, 0);
+    const out = document.createElement("canvas"); out.width = w; out.height = h;
+    const octx = out.getContext("2d"); octx.imageSmoothingQuality = "high"; octx.drawImage(big, 0, 0, w, h);
+    return new Promise((res) => out.toBlob((b) => res(b), "image/webp", 0.85));
+  }
 }

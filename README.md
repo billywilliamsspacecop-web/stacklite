@@ -16,7 +16,8 @@ Open `index.html` from any static web server (for example `python3 -m http.serve
 - **Base plate:** follow the outline, rectangle, rounded rectangle, circle or hexagon, with margin, thickness, colour and an optional keychain loop.
 - **Back plate:** the Print-Brick back-plate designer, in its own Back tab. Pick one of 187 line-art designs by theme, set line weight, zoom, shift and variation, and it prints inlaid into the bottom of the base in its own filament, in the first layer or two, mirrored so it reads when the print is turned over. A preview shows the underside, a thinnest-line check warns below 0.6 mm, and the swap count shows what the art adds.
 - **Plates:** Bambu A1 250 mm work area (default), A1 full 256 mm bed, A1 mini, X1/P1, a 300 mm large plate, or custom. All sizes are millimetres; heights snap to the print layer.
-- **Export:** Bambu Studio 3MF (one part per colour, slots and A1 settings set, prime tower placed clear of the print), STL as one piece or one per colour, an SVG of the layers, or everything in a zip. Projects save as `.stacklite.json` and autosave in the browser.
+- **Export:** Bambu Studio 3MF (one part per colour, slots and A1 settings set, prime tower placed clear of the print), STL as one piece or one per colour, an SVG of the layers, or everything in a zip.
+- **Projects:** every plate saves as you work to a Projects page in the browser (with a picture of the plate), like HueLite's shelf. Open, rename, copy, download or delete a project there or pick up a recent one from the title page; Ctrl S saves, File › Save a copy branches off. A downloaded `.stacklite.json` opens back in as its own project. Projects stay in that browser at that address, so download the ones to move or back up.
 
 ## Files
 
@@ -26,6 +27,7 @@ Open `index.html` from any static web server (for example `python3 -m http.serve
 - `js/trace.js` — colour split and outline tracing; SVG reading.
 - `js/mesh.js` — 3D model import (STL, OBJ, 3MF), welding, the preview copy, face picking, parts and paint codes.
 - `js/backplate.js` — back plate designs: thumbnails, tracing the art into print outlines, mirroring it for the underside.
+- `js/projects.js` — saved projects in the browser (IndexedDB): list, save, rename, copy, delete.
 - `js/model.js` — the project model and the layer solver (knockout, base plate, height snapping).
 - `js/geometry.js`, `js/viewport.js` — meshes and the 3D view.
 - `js/exporters.js`, `js/bambu_a1.js` — 3MF, STL and SVG writers and the A1 printer config.

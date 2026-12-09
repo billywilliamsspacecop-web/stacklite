@@ -10,6 +10,7 @@ import { fileToImage, imageToLayers, svgToLayers } from "./trace.js";
 import { Viewport } from "./viewport.js";
 import { DESIGNS, GROUPS, designById, drawThumb, thinnestVerdict, BACK_DEFAULTS, WEIGHT_MIN, WEIGHT_MAX, ZOOM_MIN, ZOOM_MAX, SHIFT_MAX } from "./backplate.js";
 import { exportAs, insideClaude } from "./exporters.js";
+import * as projects from "./projects.js";
 import { FONTS, defaultText, loadFont, layoutText, readFontFile } from "./text.js";
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -172,21 +173,106 @@ function redo() {
   if (!redoStack.length) return toast("Nothing to redo");
   const s = redoStack.pop(); undoStack.push(s); restore(s); scheduleSave(); status("Redo");
 }
-let saveWarned = false;
-const saveSkipped = (what) => { if (!saveWarned) { saveWarned = true; toast(`Autosave is off for this ${what}: it's too big for browser storage. Use File › Save project.`, 6000); } };
+// Every project is kept in this browser (projects.js) as you work: the first
+// change makes its card, later ones update it. pid is the open project's card.
+let pid = null, savedAt = 0, saving = null, againAfter = false, saveWarned = false, lastThumb = 0, edits = 0;
 function scheduleSave() {
+  edits++;
+  projChip();
   if (!settings.autosave) return;
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    if (!project.objects.length) return;
-    // models are saved with their data written out; big ones don't fit browser storage
-    const tris = project.objects.reduce((n, o) => n + (isMesh(o) ? o.mesh.tcol.length : 0), 0);
-    if (tris > 120000) { saveSkipped("model"); return; }
-    const s = tris ? serialize(project, true) : undoStack[undoStack.length - 1] || snapshot();
-    if (s.length > 4_500_000 || !store.set("stacklite.autosave", { at: Date.now(), name: project.name, data: s })) {
-      saveSkipped("project");
+  saveTimer = setTimeout(() => saveNow({ quiet: true }), project.objects.some(isMesh) ? 2500 : 900);
+}
+function projectInfo() {
+  const { slots } = slotsFor(project);
+  return { objects: project.objects.length, colours: slots.length, hexes: slots.slice(0, 8).map((x) => x.hex), models: project.objects.filter(isMesh).length };
+}
+/** Write the open project to its card now. freshThumb redraws the picture. */
+function saveNow({ quiet = false, freshThumb = false } = {}) {
+  clearTimeout(saveTimer);
+  if (!project.objects.length && !pid) { if (!quiet) toast("Nothing on the plate to save yet"); return Promise.resolve(false); }
+  if (!projects.available()) { if (!quiet) toast("This browser can't keep projects. Use File › Download project file."); return Promise.resolve(false); }
+  if (saving) { againAfter = true; return saving; }
+  const at = edits;
+  saving = (async () => {
+    try {
+      pid ||= projects.newPid();
+      if (project.name === "Untitled" && project.objects[0]) project.name = project.objects[0].name;
+      const data = serialize(project, true);
+      let thumb;
+      if (freshThumb || !lastThumb || Date.now() - lastThumb > 8000) { thumb = await view.thumb().catch(() => null); lastThumb = Date.now(); }
+      await projects.save(pid, { name: project.name, data, thumb, info: projectInfo() });
+      savedAt = Date.now(); saveWarned = false; store.set("stacklite.last", pid);
+      if (edits === at) edits = 0;
+      if (!quiet) toast(`Saved “${project.name}” to Projects`);
+      return true;
+    } catch (err) {
+      console.error(err);
+      if (!quiet || !saveWarned) {
+        saveWarned = true;
+        toast(`Couldn't save to this browser (${err?.name === "QuotaExceededError" ? "it's out of room" : err?.message || err}). Use File › Download project file.`, 6000);
+      }
+      return false;
+    } finally {
+      saving = null;
+      projChip();
+      if (againAfter) { againAfter = false; if (edits) saveNow({ quiet: true }); }
     }
-  }, 900);
+  })();
+  return saving;
+}
+/** The project chip in the status bar: its name and whether it's saved. */
+function projChip() {
+  const el = $("#status-proj"); if (!el) return;
+  const state = !pid && !project.objects.length ? "" : !settings.autosave && edits ? " · not saved" : edits || saving ? " · saving…" : savedAt ? " · saved" : "";
+  el.innerHTML = `<b>${esc(project.name)}</b><span class="hide-narrow">${state}</span>`;
+}
+/** Before leaving the open project: save it (asking first when autosave is off). */
+async function settleOpen() {
+  if (!edits || !project.objects.length) return;
+  if (settings.autosave || confirm(`Save the changes to “${project.name}” before you go?`)) await saveNow({ quiet: true, freshThumb: true });
+}
+/** Put a project on the plate as the open one (from its card or a file). */
+function openProjectData(text, id, name) {
+  const p = deserialize(text);
+  if (name) p.name = name;
+  project = p; pid = id; edits = 0; savedAt = id ? Date.now() : 0; lastThumb = id ? Date.now() : 0;
+  undoStack.length = 0; redoStack.length = 0; commits = 0;
+  undoStack.push(snapshot());
+  if (!id) scheduleSave(); else { edits = 0; projChip(); }
+  sel = { objId: project.objects[0]?.id || null, layerId: null }; expanded = new Set(project.objects.map((o) => o.id));
+  clearFaces();
+  view.setPlate(project.plate); refresh({ props: true }); showPage(null); view.frame();
+  if (id) store.set("stacklite.last", id);
+}
+async function openProject(id) {
+  try {
+    await settleOpen();
+    busy("Opening the project…");
+    const [m, text] = await Promise.all([projects.meta(id), projects.load(id)]);
+    if (text == null) throw new Error("it isn't in this browser any more");
+    openProjectData(text, id, m?.name);
+    status(`Opened ${project.name}`);
+  } catch (err) { console.error(err); toast("Couldn't open that project: " + (err.message || err), 5000); }
+  finally { busy(null); }
+}
+/** Leave the open project for a fresh one: save it first, then start clean. */
+async function freshProject() {
+  await settleOpen();
+  project = newProject(); applyPlatePreset(settings.plate); pid = null; edits = 0; savedAt = 0; lastThumb = 0;
+  sel = { objId: null, layerId: null }; clearFaces();
+  undoStack.length = 0; redoStack.length = 0; undoStack.push(snapshot());
+  view.setPlate(project.plate); refresh({ props: true }); view.frame(); projChip();
+}
+// Before this, StackLite kept only the last project, in localStorage: give it a card.
+async function migrateOldAutosave() {
+  const a = store.get("stacklite.autosave", null);
+  if (!a || !projects.available()) return;
+  try {
+    const id = projects.newPid();
+    await projects.save(id, { name: a.name || "Untitled", data: a.data, thumb: null, info: { objects: JSON.parse(a.data).objects?.length || 0 } });
+    store.del("stacklite.autosave");
+  } catch (err) { console.warn("old autosave not moved", err); }
 }
 
 // ---------------- refresh ----------------
@@ -626,7 +712,7 @@ function printProps() {
       <button class="btn" data-act="export-stl-colors">STL, one file per colour</button>
       <button class="btn" data-act="export-svg">SVG of the layers</button>
       <button class="btn" data-act="export-bundle">Everything in one .zip</button>
-      <button class="btn" data-act="save-project">Save project (.json)</button></div>` +
+      <button class="btn" data-act="save-project">Download project file (.json)</button></div>` +
       (insideClaude() ? `<p class="note">Inside Claude, print files come zipped: unzip and open the .3mf in Bambu Studio.</p>` : ""));
 }
 
@@ -861,20 +947,33 @@ $("#props").addEventListener("click", (e) => {
 
 // ---------------- actions ----------------
 const ACTIONS = {
-  new() { if (project.objects.length && !confirm("Start a new, empty plate? Unsaved changes stay in undo until you reload.")) return; project = newProject(); applyPlatePreset(settings.plate); sel = { objId: null, layerId: null }; view.setPlate(project.plate); commit("New plate"); refresh({ props: true }); view.frame(); },
-  "new-go"() { project = newProject(); applyPlatePreset(settings.plate); sel = { objId: null, layerId: null }; view.setPlate(project.plate); undoStack.length = 0; commit(); refresh({ props: true }); showPage(null); view.frame(); },
+  async new() {
+    if (project.objects.length && !settings.autosave && edits && !confirm("Start a new project? This one has changes that aren't saved.")) return;
+    await freshProject(); status("New project");
+  },
+  async "new-go"() { await freshProject(); showPage(null); },
+  projects() { showPage("projects"); },
+  "save-now"() { saveNow({ freshThumb: true }); },
+  async "save-copy"() {
+    if (!project.objects.length) return toast("Nothing on the plate to save yet");
+    const nm = prompt("Name for the copy", project.name + " copy"); if (nm == null) return;
+    await settleOpen();
+    project.name = nm.trim() || project.name + " copy"; pid = null; edits = 1; lastThumb = 0;
+    const ok = await saveNow({ quiet: true, freshThumb: true });
+    if (ok) toast(`Saved a copy as “${project.name}”. You're working on the copy now.`, 4000);
+  },
+  "rename-project"() {
+    const nm = prompt("Project name", project.name); if (nm == null || !nm.trim()) return;
+    project.name = nm.trim(); commit("Renamed the project"); projChip();
+  },
   open() { pickFile("#file-in"); },
   "open-project"() { pickFile("#file-in"); },
-  sample() { showPage(null); importSvgText(SAMPLE_SVG, "Fjord badge"); },
-  continue() {
-    const a = store.get("stacklite.autosave", null); if (!a) return;
-    try { project = deserialize(a.data); undoStack.length = 0; commit(); sel = { objId: project.objects[0]?.id || null, layerId: null }; expanded = new Set(project.objects.map((o) => o.id)); view.setPlate(project.plate); refresh({ props: true }); showPage(null); view.frame(); }
-    catch (err) { toast("Couldn't reopen the last project: " + err.message); }
-  },
+  async sample() { const fresh = curPage === "title"; showPage(null); if (fresh && (pid || project.objects.length)) await freshProject(); importSvgText(SAMPLE_SVG, "Fjord badge"); },
+  async continue() { const id = store.get("stacklite.last", null) || (await projects.list().catch(() => []))[0]?.id; if (id) openProject(id); },
   title() { showPage("title"); },
   settings() { showPage("settings"); },
   about() { showPage("about"); },
-  "page-back"() { showPage(lastPage === "title" && !project.objects.length ? "title" : null); },
+  "page-back"() { showPage(curPage === "projects" && cameFrom === "title" ? "title" : lastPage === "title" && !project.objects.length ? "title" : null); },
   "reset-settings"() { settings = { ...DEFAULTS }; saveSettings(); renderSettings(); toast("Settings reset"); },
   undo, redo,
   duplicate() {
@@ -1219,15 +1318,19 @@ $("#palette-in").addEventListener("change", async (e) => {
   const o = importOpts(); o.palette = pal; o.palMode = "mine"; renderProps(); toast(`${pal.length} colours loaded`);
 });
 async function importFile(file, all = [file]) {
+  const fresh = curPage === "title" && !/\.json$/i.test(file.name);
   showPage(null);
+  if (fresh && (pid || project.objects.length)) await freshProject();
   const name = file.name.replace(/\.[^.]+$/, "") || "Logo";
   try {
     if (/\.(stl|obj|3mf)$/i.test(file.name)) return await importModel(file, all);
     if (/\.mtl$/i.test(file.name)) throw new Error("pick the .obj file together with its .mtl");
     if (/\.json$/i.test(file.name) || file.type === "application/json") {
-      project = deserialize(await file.text()); undoStack.length = 0; commit("Project opened");
-      sel = { objId: project.objects[0]?.id || null, layerId: null }; expanded = new Set(project.objects.map((o) => o.id));
-      view.setPlate(project.plate); refresh({ props: true }); view.frame(); return;
+      const text = await file.text();
+      await settleOpen();
+      openProjectData(text, null);
+      if (project.name === "Untitled") { project.name = name; projChip(); }
+      status(`Opened ${file.name}. It's saved in Projects now too.`); return;
     }
     if (/\.svg$/i.test(file.name) || file.type === "image/svg+xml") return importSvgText(await file.text(), name);
     busy("Reading the picture…");
@@ -1354,14 +1457,14 @@ $("#zclip-in").addEventListener("input", (e) => {
 // ---------------- keyboard ----------------
 window.addEventListener("keydown", (e) => {
   if (e.target.closest?.("input, textarea, select")) { if (e.key === "Escape") e.target.blur(); return; }
-  if (!$("#page-title").hidden || !$("#page-settings").hidden || !$("#page-about").hidden) { if (e.key === "Escape") ACTIONS["page-back"](); return; }
+  if (curPage) { if (e.key === "Escape") ACTIONS["page-back"](); return; }
   const k = e.key.toLowerCase(), mod = e.ctrlKey || e.metaKey;
   const go = (a) => { e.preventDefault(); ACTIONS[a](); };
   if (mod && k === "z") return go(e.shiftKey ? "redo" : "undo");
   if (mod && k === "y") return go("redo");
   if (mod && k === "d") return go("duplicate");
-  if (mod && k === "o") return go("open");
-  if (mod && k === "s") return go("save-project");
+  if (mod && k === "o") return go(e.shiftKey ? "projects" : "open");
+  if (mod && k === "s") return go("save-now");
   if (mod && k === "e") return go("export-3mf");
   if (mod && k === "n") return go("new");
   if (mod) return;
@@ -1383,18 +1486,117 @@ window.addEventListener("keydown", (e) => {
 });
 
 // ---------------- pages ----------------
-let lastPage = "title";
+let lastPage = "title", curPage = "title", cameFrom = null;
 function showPage(name) {
-  for (const p of ["title", "settings", "about"]) $("#page-" + p).hidden = p !== name;
+  if (name && name !== curPage) cameFrom = curPage;
+  for (const p of ["title", "projects", "settings", "about"]) $("#page-" + p).hidden = p !== name;
   if (name) lastPage = name === "title" ? "title" : lastPage;
-  if (name === "title") {
-    const a = store.get("stacklite.autosave", null);
-    $("#btn-continue").hidden = !a;
-    $("#recent-note").innerHTML = a ? `<span class="note">Last project: <b>${esc(a.name)}</b>, ${new Date(a.at).toLocaleString()}</span>` : "";
-  }
+  curPage = name;
+  // leaving the plate: bring its card up to date, picture too
+  if (name && pid && edits && settings.autosave) saveNow({ quiet: true, freshThumb: true });
+  if (name === "title") renderRecent();
+  if (name === "projects") renderProjects();
   if (name === "settings") renderSettings();
   if (!name) { view.resize(); }
 }
+
+// ---------------- projects page ----------------
+const thumbUrls = new Map(); // card id -> object URL of its picture
+function thumbUrl(m) {
+  if (!m.thumb) return null;
+  const k = m.id + ":" + m.modified;
+  if (!thumbUrls.has(k)) {
+    for (const key of thumbUrls.keys()) if (key.startsWith(m.id + ":")) { URL.revokeObjectURL(thumbUrls.get(key)); thumbUrls.delete(key); }
+    thumbUrls.set(k, URL.createObjectURL(m.thumb));
+  }
+  return thumbUrls.get(k);
+}
+const when = (t) => {
+  const d = new Date(t), now = new Date(), mins = (now - d) / 60000;
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${Math.round(mins)} min ago`;
+  if (d.toDateString() === now.toDateString()) return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  return d.toLocaleDateString([], { month: "short", day: "numeric", year: d.getFullYear() === now.getFullYear() ? undefined : "numeric" });
+};
+const sizeOf = (b) => (b > 1e6 ? `${(b / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1000))} kB`);
+function cardArt(m) {
+  const url = thumbUrl(m);
+  if (url) return `<img src="${url}" alt="" loading="lazy">`;
+  const hx = m.info?.hexes || [];
+  return hx.length ? `<div class="proj-swatch">${hx.map((h) => `<i style="background:${esc(h)}"></i>`).join("")}</div>` : `<span class="ph-word">No picture yet</span>`;
+}
+async function renderProjects() {
+  const grid = $("#proj-grid"), note = $("#proj-note");
+  if (!projects.available()) { grid.innerHTML = ""; note.textContent = "This browser can't keep projects. Use File › Download project file to keep your work."; return; }
+  let all;
+  try { all = await projects.list(); } catch (err) { grid.innerHTML = ""; note.textContent = "Couldn't read saved projects: " + (err.message || err); return; }
+  const q = $("#proj-find").value.trim().toLowerCase(), by = $("#proj-sort").value;
+  let shown = q ? all.filter((m) => m.name.toLowerCase().includes(q)) : all;
+  shown = [...shown].sort(by === "name" ? (a, b) => a.name.localeCompare(b.name) : (a, b) => (b[by] || 0) - (a[by] || 0));
+  grid.innerHTML = shown.map((m) => {
+    const i = m.info || {}, open = m.id === pid;
+    const bits = [i.objects != null ? `${i.objects} object${i.objects === 1 ? "" : "s"}` : "", i.colours ? `${i.colours} colour${i.colours === 1 ? "" : "s"}` : "", i.bytes ? sizeOf(i.bytes) : ""].filter(Boolean).join(" · ");
+    return `<div class="proj-card${open ? " open" : ""}" data-pid="${esc(m.id)}">
+      <button class="proj-art" data-proj="open" title="Open">${cardArt(m)}${open ? `<span class="proj-badge">Open now</span>` : ""}</button>
+      <div class="proj-cap"><b title="${esc(m.name)}">${esc(m.name)}</b><span>${when(m.modified)}${bits ? " · " + bits : ""}</span></div>
+      <div class="proj-acts">
+        <button class="btn primary" data-proj="open">${open ? "Back to it" : "Open"}</button>
+        <button class="btn" data-proj="rename">Rename</button>
+        <button class="btn" data-proj="copy">Copy</button>
+        <button class="btn" data-proj="download" title="Download as a project file">Download</button>
+        <button class="btn danger" data-proj="delete">Delete</button>
+      </div></div>`;
+  }).join("");
+  const u = await projects.usage();
+  note.textContent = all.length
+    ? `${all.length} project${all.length === 1 ? "" : "s"} in this browser${u && u.quota ? `, ${sizeOf(u.used)} used` : ""}. They stay on this device and this address only, so download the ones you want to move or back up.`
+    : "Nothing saved yet. Import a logo or start an empty plate and it's kept here as you work.";
+  if (q && !shown.length) note.textContent = `No project names match “${$("#proj-find").value.trim()}”.`;
+}
+$("#proj-find").addEventListener("input", () => renderProjects());
+$("#proj-sort").addEventListener("change", () => renderProjects());
+$("#proj-grid").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-proj]"); if (!b) return;
+  const id = b.closest("[data-pid]").dataset.pid, act = b.dataset.proj;
+  try {
+    const m = await projects.meta(id); if (!m) return renderProjects();
+    if (act === "open") { if (id === pid) return showPage(null); return openProject(id); }
+    if (act === "rename") {
+      const nm = prompt("Project name", m.name); if (nm == null || !nm.trim()) return;
+      await projects.rename(id, nm.trim());
+      if (id === pid) { project.name = nm.trim(); projChip(); }
+    }
+    if (act === "copy") { const c = await projects.duplicate(id); toast(`Made “${c.name}”`); }
+    if (act === "download") {
+      const text = await projects.load(id); if (text == null) throw new Error("it isn't in this browser any more");
+      const p = deserialize(text); p.name = m.name;
+      await exportAs(p, "project", (x) => serialize(x, true));
+    }
+    if (act === "delete") {
+      if (!confirm(`Delete “${m.name}” from this browser? This can't be undone. Download it first if you might want it back.`)) return;
+      await projects.remove(id);
+      if (id === pid) { pid = null; edits = 0; savedAt = 0; projChip(); }
+      if (store.get("stacklite.last", null) === id) store.del("stacklite.last");
+      toast(`Deleted “${m.name}”`);
+    }
+    renderProjects();
+  } catch (err) { if (err && err.code === "declined") return; console.error(err); toast("That didn't work: " + (err.message || err), 5000); }
+});
+async function renderRecent() {
+  const box = $("#recent-note");
+  let all = [];
+  try { all = projects.available() ? await projects.list() : []; } catch { /* storage blocked */ }
+  $("#btn-projects").textContent = all.length ? `Projects (${all.length})` : "Projects";
+  $("#tile-projects-cap").textContent = all.length ? `${all.length} saved in this browser` : "everything you make is kept in this browser";
+  const art = $("#tile-projects-art"), first = all.find((m) => m.thumb);
+  art.innerHTML = first ? `<img src="${thumbUrl(first)}" alt="">` : `<span class="ph-word">Projects</span>`;
+  if (!all.length) { box.innerHTML = ""; return; }
+  box.innerHTML = `<span class="note">Pick up where you left off</span><div class="recent-row">${all.slice(0, 4).map((m) =>
+    `<button class="recent-card" data-recent="${esc(m.id)}"><span class="recent-art">${cardArt(m)}</span><span class="recent-cap"><b>${esc(m.name)}</b>${when(m.modified)}</span></button>`).join("")}</div>`;
+}
+$("#recent-note").addEventListener("click", (e) => { const b = e.target.closest("[data-recent]"); if (b) openProject(b.dataset.recent); });
+// keep the card current when the tab is put away or closed
+document.addEventListener("visibilitychange", () => { if (document.hidden && settings.autosave && edits && project.objects.length) saveNow({ quiet: true, freshThumb: true }); });
 function renderSettings() {
   const s = settings;
   $("#settings-form").innerHTML =
@@ -1406,14 +1608,14 @@ function renderSettings() {
     row("Heights", `<select data-set="style">${[["flat", "Flat"], ["stepped", "Stepped"], ["tall", "Tall"]].map(([v, l]) => `<option value="${v}" ${s.style === v ? "selected" : ""}>${l}</option>`).join("")}</select>`) +
     row("", `<label class="chk"><input type="checkbox" data-set="base" ${s.base ? "checked" : ""}> Add a base plate to imports</label>`) +
     row("Model preview", `<select data-set="preview">${[[100000, "Light (100k triangles)"], [250000, "Balanced (250k)"], [600000, "Detailed (600k)"], [0, "Full model"]].map(([v, l]) => `<option value="${v}" ${s.preview === v ? "selected" : ""}>${l}</option>`).join("")}</select>`, "Big 3D models are drawn from a lighter copy so the view stays smooth. Export always uses every triangle.") +
-    row("", `<label class="chk"><input type="checkbox" data-set="autosave" ${s.autosave ? "checked" : ""}> Remember the last project in this browser</label>`);
+    row("", `<label class="chk"><input type="checkbox" data-set="autosave" ${s.autosave ? "checked" : ""}> Save projects as I work (Projects page)</label>`, "Off: only File › Save (Ctrl S) saves.");
 }
 $("#settings-form").addEventListener("change", (e) => {
   const el = e.target, k = el.dataset.set; if (!k) return;
   settings[k] = el.type === "checkbox" ? el.checked : el.type === "number" || k === "maxColors" || k === "preview" ? +el.value : k === "colors" && el.value !== "auto" ? +el.value : el.value;
   saveSettings();
   if (k === "plate" && !project.objects.length) { applyPlatePreset(settings.plate); view.setPlate(project.plate); view.frame(); hud(); }
-  if (k === "autosave" && !el.checked) store.del("stacklite.autosave");
+  if (k === "autosave") { projChip(); if (el.checked && edits) scheduleSave(); }
   if (k === "preview") { view.previewMax = settings.preview; view.sync(project, sel); hud(); }
 });
 
@@ -1434,7 +1636,8 @@ $$("[data-spools]").forEach((e) => (e.innerHTML = FILAMENTS.slice(0, 15).map((f)
 
 // ---------------- start ----------------
 setTool("select");
-commit();
+undoStack.push(snapshot());
 refresh({ props: true });
-showPage("title");
-window.__stacklite = { get project() { return project; }, view, ACTIONS, importSvgText, importFile, get fsel() { return fsel; }, mopts, setFaces, curObj };
+projChip();
+migrateOldAutosave().finally(() => showPage("title"));
+window.__stacklite = { get project() { return project; }, get pid() { return pid; }, saveNow, projects, view, ACTIONS, importSvgText, importFile, get fsel() { return fsel; }, mopts, setFaces, curObj };
