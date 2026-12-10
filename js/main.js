@@ -968,7 +968,7 @@ const ACTIONS = {
   },
   open() { pickFile("#file-in"); },
   "open-project"() { pickFile("#file-in"); },
-  async sample() { const fresh = curPage === "title"; showPage(null); if (fresh && (pid || project.objects.length)) await freshProject(); importSvgText(SAMPLE_SVG, "Fjord badge"); },
+  async sample() { const fresh = curPage === "title"; showPage(null); if (fresh && (pid || project.objects.length)) await freshProject(); importSvgText(SAMPLE_SVG, APP_NAME + " logo"); },
   async continue() { const id = store.get("stacklite.last", null) || (await projects.list().catch(() => []))[0]?.id; if (id) openProject(id); },
   title() { showPage("title"); },
   settings() { showPage("settings"); },
@@ -1619,19 +1619,16 @@ $("#settings-form").addEventListener("change", (e) => {
   if (k === "preview") { view.previewMax = settings.preview; view.sync(project, sel); hud(); }
 });
 
-// ---------------- sample logo (original artwork) ----------------
-const SAMPLE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
-<circle cx="100" cy="100" r="96" fill="#0A2989"/>
-<circle cx="100" cy="100" r="84" fill="#8FD0F2"/>
-<circle cx="138" cy="66" r="17" fill="#FEC600"/>
-<path d="M33 150 L72 84 L96 118 L124 76 L168 150 Z" fill="#3F8E43"/>
-<path d="M72 84 L84 104 L77 100 L71 107 L64 99 L59 103 Z M124 76 L138 98 L130 94 L123 101 L116 94 L111 97 Z" fill="#E8EEF0"/>
-<path d="M32.5 150 L167.5 150 A84 84 0 0 1 32.5 150 Z" fill="#0086D6"/>
-<path d="M58 164 q10 -6 20 0 t20 0 t20 0 t20 0 M72 176 q10 -6 20 0 t20 0 t20 0" stroke="#FFFFFF" stroke-width="3.2" fill="none" stroke-linecap="round"/>
+// ---------------- sample logo: the StackLite logo ----------------
+// HueLite's three stacked bars (the Print-Brick mark) in StackLite's peach, coral and violet.
+const SAMPLE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 207 152">
+<rect width="207" height="50" fill="#F6C99A"/>
+<rect x="12" y="51" width="183" height="50" fill="#D9573B"/>
+<rect x="24" y="102" width="159" height="50" fill="#4B2BB5"/>
 </svg>`;
 
 // title-page art
-$$("[data-sample-thumb]").forEach((e) => (e.innerHTML = SAMPLE_SVG));
+$$("[data-sample-thumb]").forEach((e) => (e.innerHTML = SAMPLE_SVG.replace('viewBox="0 0 207 152"', 'viewBox="-40 -30 287 212"')));
 $$("[data-spools]").forEach((e) => (e.innerHTML = FILAMENTS.slice(0, 15).map((f) => `<i style="background:${f.hex}" title="${esc(f.name)}"></i>`).join("")));
 
 // ---------------- start ----------------
