@@ -74,7 +74,7 @@ button { cursor: pointer; }
   display: none; position: absolute; top: 100%; left: 0; z-index: 50; min-width: 230px;
   background: var(--panel); border: 1px solid var(--line2); padding: 4px 0; box-shadow: 0 8px 24px rgba(0,0,0,.5);
 }
-.menu.open .drop { display: block; }
+.menu.open .drop { display: block; max-height: calc(100vh - 56px); max-height: calc(100dvh - 56px); overflow-y: auto; overscroll-behavior: contain; }
 .drop button {
   display: flex; justify-content: space-between; gap: 16px; width: 100%; text-align: left;
   background: none; border: 0; padding: 6px 12px;
@@ -509,3 +509,13 @@ button.tile:hover { border-color: var(--peach); }
 .fmt span { color: var(--muted); font-size: 11px; line-height: 1.35; }
 .fmt:hover { border-color: var(--accent); }
 @media (max-width: 480px) { .fmt-list { grid-template-columns: 1fr; } }
+
+/* starter items in the Add menu: two columns under each group */
+.drop .drop-sub { display: block; padding: 6px 12px 0; color: var(--accent); font-size: 10px; letter-spacing: .06em; text-transform: uppercase; opacity: .8; }
+.drop .drop-grid { display: grid; grid-template-columns: 1fr 1fr; }
+.drop .drop-grid button { padding-right: 6px; }
+/* several objects at once */
+.ol-row.sel2 { background: #2f2b22; box-shadow: inset 2px 0 0 var(--accent); }
+.ol-row .gtag { font-size: 10px; line-height: 1; padding: 2px 4px; margin-left: 6px; border-radius: 4px; border: 1px solid var(--accent); color: var(--accent); flex: none; }
+.nudge { display: flex; flex-wrap: wrap; gap: 6px; }
+.nudge .btn { min-width: 46px; min-height: 40px; font-size: 16px; }

@@ -5,9 +5,9 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@700;800;900&family=JetBrains+Mono:wght@400;500;600;700;800&display=swap">
-<link rel="stylesheet" href="app.css?v=20261213e">
-<script src="vendor/clipper.js?v=20261213e"></script>
-<script src="vendor/backplate-art.js?v=20261213e"></script>
+<link rel="stylesheet" href="app.css?v=20261213f">
+<script src="vendor/clipper.js?v=20261213f"></script>
+<script src="vendor/backplate-art.js?v=20261213f"></script>
 
 <div id="app">
   <header id="topbar">
@@ -66,13 +66,7 @@
       <button data-act="add-heart">Heart</button>
       <hr>
       <span class="drop-head">Starter items</span>
-      <button data-act="starter-crate">Crate</button>
-      <button data-act="starter-rock">Rock</button>
-      <button data-act="starter-tree">Tree</button>
-      <button data-act="starter-platform">Platform</button>
-      <button data-act="starter-wall">Wall tile</button>
-      <button data-act="starter-floor">Floor tile</button>
-      <button data-act="starter-character">Blank character</button>
+      <div data-starter-menu></div>
       <hr>
       <button data-act="add-text">Text <kbd>T</kbd></button>
       <button data-act="add-text-here">Text on the selected object <kbd>⇧ T</kbd></button>
@@ -206,7 +200,7 @@
     <div class="card start">
       <div class="ws-pick">
         <button class="ws" data-act="pick-logo" data-mode-pick="logo"><b>Logo design</b><span data-ws-blurb="logo"></span><i>250 mm A1 plate · 4 AMS slots · 3MF</i></button>
-        <button class="ws" data-act="pick-game" data-mode-pick="game"><b>Game design</b><span data-ws-blurb="game"></span><i>2.5 m plane · starter items · GLB, OBJ, FBX</i></button>
+        <button class="ws" data-act="pick-game" data-mode-pick="game"><b>Game design</b><span data-ws-blurb="game"></span><i>25 m plane · starter items · GLB, OBJ, FBX</i></button>
       </div>
       <div class="btns">
         <button class="btn primary" data-act="open">Open image or SVG</button>
@@ -331,4 +325,4 @@ setTimeout(function () {
   b.appendChild(r); document.body.appendChild(b);
 }, 8000);
 </script>
-<script type="module" src="js/main.js?v=20261213e"></script>
+<script type="module" src="js/main.js?v=20261213f"></script>

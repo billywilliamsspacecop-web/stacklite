@@ -2,10 +2,10 @@
 // optional base plate. solveObject() turns the editable settings into the
 // printable parts (outlines + heights) that the viewport draws and the
 // exporters write. All sizes are millimetres.
-import * as P from "./clip.js?v=20261213e";
-import { nearestFilament, luminance } from "./colors.js?v=20261213e";
-import { solveMesh, meshWorldBounds, packMesh, unpackMesh } from "./mesh.js?v=20261213e";
-import { backArt, BACK_DEFAULTS, backFontVersion } from "./backplate.js?v=20261213e";
+import * as P from "./clip.js?v=20261213f";
+import { nearestFilament, luminance } from "./colors.js?v=20261213f";
+import { solveMesh, meshWorldBounds, packMesh, unpackMesh } from "./mesh.js?v=20261213f";
+import { backArt, BACK_DEFAULTS, backFontVersion } from "./backplate.js?v=20261213f";
 
 export const APP_NAME = "StackLite";
 
@@ -16,7 +16,7 @@ export const PLATES = {
   x1: { label: "Bambu X1 / P1 · 256 mm", w: 256, d: 256, h: 256, bed: 256 },
   big: { label: "Large · 300 mm", w: 300, d: 300, h: 300, bed: 300 },
   custom: { label: "Custom", w: 250, d: 250, h: 250, bed: 250 },
-  game: { label: "Game plane", w: 2500, d: 2500, h: 5000, bed: 2500, game: true },
+  game: { label: "Game plane", w: 25000, d: 25000, h: 10000, bed: 25000, game: true },
 };
 
 let uid = Date.now() % 100000;

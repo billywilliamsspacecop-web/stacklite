@@ -3,8 +3,8 @@
 // specks are cleaned up, and each colour's area is traced into outlines with
 // holes. SVGs skip all that: their own shapes are grouped by fill colour.
 import { SVGLoader } from "../vendor/SVGLoader.js";
-import * as P from "./clip.js?v=20261213e";
-import { hexToRgb, rgbToHex, rgbToLab, deltaE, nearestFilament } from "./colors.js?v=20261213e";
+import * as P from "./clip.js?v=20261213f";
+import { hexToRgb, rgbToHex, rgbToLab, deltaE, nearestFilament } from "./colors.js?v=20261213f";
 
 const yieldUI = () => new Promise((r) => setTimeout(r, 0));
 
@@ -185,7 +185,7 @@ export function quantize(px, opts) {
   return { w, h, labels, colours, bgRemoved: bgLabel >= 0 || hasAlpha, bgCluster: bgLabel >= 0 };
 }
 
-import { labToRgb } from "./colors.js?v=20261213e";
+import { labToRgb } from "./colors.js?v=20261213f";
 const labToRgbSafe = (lab) => labToRgb(lab).map((v) => Math.max(0, Math.min(255, Math.round(v))));
 
 function majority(labels, w, h) {

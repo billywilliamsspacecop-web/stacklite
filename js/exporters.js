@@ -4,12 +4,12 @@
 // A1 config follow HueLite's writer, which Studio is known to accept.
 import * as THREE from "../vendor/three.module.min.js";
 import { zipSync, strToU8 } from "../vendor/fflate.js";
-import { A1_COMMON, A1_PER_FILAMENT, STUDIO_VERSION } from "./bambu_a1.js?v=20261213e";
-import { partGeometry, weld } from "./geometry.js?v=20261213e";
-import { solveObject, slotsFor, swapPlan, PLATES, APP_NAME } from "./model.js?v=20261213e";
-import { paintCode } from "./mesh.js?v=20261213e";
-import * as P from "./clip.js?v=20261213e";
-import { gameFiles } from "./gameexport.js?v=20261213e";
+import { A1_COMMON, A1_PER_FILAMENT, STUDIO_VERSION } from "./bambu_a1.js?v=20261213f";
+import { partGeometry, weld } from "./geometry.js?v=20261213f";
+import { solveObject, slotsFor, swapPlan, PLATES, APP_NAME } from "./model.js?v=20261213f";
+import { paintCode } from "./mesh.js?v=20261213f";
+import * as P from "./clip.js?v=20261213f";
+import { gameFiles } from "./gameexport.js?v=20261213f";
 
 const NS_CORE = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02";
 const NS_BBL = "http://schemas.bambulab.com/package/2021";

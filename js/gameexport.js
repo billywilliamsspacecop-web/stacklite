@@ -8,9 +8,9 @@
 // material per colour, so the engine shows the colours without textures.
 import * as THREE from "../vendor/three.module.min.js";
 import { zipSync, strToU8 } from "../vendor/fflate.js";
-import { partGeometry, weld } from "./geometry.js?v=20261213e";
-import { solveObject, APP_NAME } from "./model.js?v=20261213e";
-import { UNITS } from "./presets.js?v=20261213e";
+import { partGeometry, weld } from "./geometry.js?v=20261213f";
+import { solveObject, APP_NAME } from "./model.js?v=20261213f";
+import { UNITS } from "./presets.js?v=20261213f";
 
 const fmt = (v) => { const s = (+v).toFixed(5).replace(/0+$/, "").replace(/\.$/, ""); return s === "" || s === "-0" ? "0" : s; };
 const safe = (s) => (String(s || "item").replace(/[^\w\- ]+/g, "").trim().replace(/\s+/g, "_") || "item").slice(0, 60);

@@ -4,9 +4,9 @@
 import * as THREE from "../vendor/three.module.min.js";
 import { OrbitControls } from "../vendor/OrbitControls.js";
 import { TransformControls } from "../vendor/TransformControls.js";
-import { partGeometry, toShapes } from "./geometry.js?v=20261213e";
-import { solveObject } from "./model.js?v=20261213e";
-import { displayMesh } from "./mesh.js?v=20261213e";
+import { partGeometry, toShapes } from "./geometry.js?v=20261213f";
+import { solveObject } from "./model.js?v=20261213f";
+import { displayMesh } from "./mesh.js?v=20261213f";
 
 THREE.Object3D.DEFAULT_UP.set(0, 0, 1);
 const SEL = new THREE.Color("#f6c99a");
@@ -46,8 +46,11 @@ export class Viewport {
     this.tc.setSize(0.9);
     this.tcHelper = this.tc.getHelper ? this.tc.getHelper() : this.tc;
     this.scene.add(this.tcHelper);
+    this.others = []; // ids of the other selected objects, which follow the handles
     this.tc.addEventListener("dragging-changed", (e) => {
       this.controls.enabled = !e.value;
+      const g = this.tcTarget;
+      this._follow = e.value && g ? { x: g.position.x, y: g.position.y, r: g.rotation.z, s: g.scale.x, list: this.others.map((id) => this.items.get(id)).filter(Boolean).map((it) => { const o = it.group.userData.obj; return { g: it.group, o, x: o.x, y: o.y, rot: o.rot || 0, scale: o.scale || 1 }; }) } : null;
       if (!e.value && this.tcTarget) this.hooks.onTransformed?.(this.tcTarget.userData.obj);
     });
     this.tc.addEventListener("objectChange", () => {
@@ -58,6 +61,17 @@ export class Viewport {
       o.x = +g.position.x.toFixed(2); o.y = +g.position.y.toFixed(2);
       o.rot = +THREE.MathUtils.radToDeg(g.rotation.z).toFixed(1);
       o.scale = +g.scale.x.toFixed(4);
+      const F = this._follow;
+      if (F && F.list.length) {
+        // the rest of the selection moves, turns and grows with the handle, about its pivot
+        const dr = g.rotation.z - F.r, k = g.scale.x / F.s, c = Math.cos(dr), s = Math.sin(dr);
+        for (const f of F.list) {
+          const rx = f.x - F.x, ry = f.y - F.y;
+          f.o.x = +(g.position.x + k * (rx * c - ry * s)).toFixed(2); f.o.y = +(g.position.y + k * (rx * s + ry * c)).toFixed(2);
+          f.o.rot = +(f.rot + THREE.MathUtils.radToDeg(dr)).toFixed(1); f.o.scale = +(f.scale * k).toFixed(4);
+          f.g.position.set(f.o.x, f.o.y, 0); f.g.rotation.set(0, 0, THREE.MathUtils.degToRad(f.o.rot)); f.g.scale.set(f.o.scale, f.o.scale, f.o.kind === "mesh" ? f.o.scale : 1);
+        }
+      }
       this.hooks.onTransforming?.(o);
       this.dirty();
     });
@@ -95,8 +109,8 @@ export class Viewport {
     const base = new THREE.Mesh(new THREE.PlaneGeometry(w, d), new THREE.MeshStandardMaterial({ color: 0x262623, roughness: 0.95 }));
     base.position.set(w / 2, d / 2, -Math.max(0.02, big / 50000)); base.receiveShadow = true; base.userData.plate = true;
     g.add(base);
-    // grid spacing grows with the plate: 10/50 mm on a print bed, 100/500 mm on a 2.5 m game plane
-    const f = plate.grid?.fine || (big > 1200 ? (big > 6000 ? 1000 : 100) : 10), b = plate.grid?.bold || f * 5;
+    // grid spacing grows with the plate: 10/50 mm on a print bed, 1/5 m on a 25 m game plane, 10/50 m past 60 m
+    const f = plate.grid?.fine || (big > 1200 ? (big > 60000 ? 10000 : big > 6000 ? 1000 : 100) : 10), b = plate.grid?.bold || f * 5;
     const fine = [], bold = [];
     for (let x = 0; x <= w + 1e-6; x += f) (Math.round(x) % b === 0 ? bold : fine).push(x, 0, 0, x, d, 0);
     for (let y = 0; y <= d + 1e-6; y += f) (Math.round(y) % b === 0 ? bold : fine).push(0, y, 0, w, y, 0);
@@ -243,6 +257,13 @@ export class Viewport {
     const it = this.items.get(this.sel.objId);
     this.tcTarget = it ? it.group : null;
     this._refreshSelBox();
+    this.otherBoxes = [];
+    for (const id of this.others) {
+      const o2 = this.items.get(id);
+      if (!o2 || !o2.group.visible || !o2.group.children.length || id === this.sel.objId) continue;
+      const bh = new THREE.BoxHelper(o2.group, SEL); bh.material.transparent = true; bh.material.opacity = 0.4;
+      this.helpers.add(bh); this.otherBoxes.push(bh);
+    }
     this._applyTool();
     this.dirty();
   }
@@ -296,6 +317,7 @@ export class Viewport {
       const hit = this._pick(e);
       if (hit) {
         const o = hit.object.parent.userData.obj;
+        if (e.shiftKey && this.sel.objId && this.sel.objId !== o.id) return this.hooks.onPick?.({ objId: o.id, layerId: null, add: true });
         const part = hit.object.userData.part;
         const sameObj = this.sel.objId === o.id;
         if (sameObj && o.kind === "mesh") {
@@ -446,8 +468,9 @@ export class Viewport {
     this.resize(); this.controls.update(); this.dirty();
   }
   frameSelection() {
-    const it = this.items.get(this.sel?.objId);
-    if (it && it.group.children.length) this.frame(new THREE.Box3().setFromObject(it.group));
+    const box = new THREE.Box3();
+    for (const id of [this.sel?.objId, ...this.others]) { const it = this.items.get(id); if (it && it.group.visible && it.group.children.length) box.union(new THREE.Box3().setFromObject(it.group)); }
+    if (!box.isEmpty()) this.frame(box);
     else this.frame();
   }
 
@@ -491,6 +514,7 @@ export class Viewport {
 
   render() {
     if (this.selBox) this.selBox.update();
+    for (const b of this.otherBoxes || []) b.update();
     this.renderer.render(this.scene, this.camera);
     this._drawGizmo();
     this.hooks.onRender?.();
