@@ -5,9 +5,9 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@700;800;900&family=JetBrains+Mono:wght@400;500;600;700;800&display=swap">
-<link rel="stylesheet" href="app.css">
-<script src="vendor/clipper.js"></script>
-<script src="vendor/backplate-art.js"></script>
+<link rel="stylesheet" href="app.css?v=20261213b">
+<script src="vendor/clipper.js?v=20261213b"></script>
+<script src="vendor/backplate-art.js?v=20261213b"></script>
 
 <div id="app">
   <header id="topbar">
@@ -265,5 +265,18 @@
   </div>
 </section>
 
-<script type="module" src="js/main.js?v=20261213"></script>
+<script>
+// if the app fails to start (usually a half-updated browser cache), offer a clean reload instead of a frozen screen
+setTimeout(function () {
+  if (window.__stacklite) return;
+  var b = document.createElement("div");
+  b.style.cssText = "position:fixed;left:12px;right:12px;bottom:12px;z-index:999;padding:14px;background:#2b2924;color:#f5f0e8;border:1px solid #f6c99a;font:14px/1.4 monospace;display:flex;gap:12px;align-items:center;justify-content:space-between";
+  b.innerHTML = "<span>StackLite didn't finish loading. A fresh reload usually fixes it.</span>";
+  var r = document.createElement("button");
+  r.textContent = "Reload"; r.style.cssText = "padding:10px 16px;background:#f6c99a;color:#121211;border:0;font:inherit;font-weight:700";
+  r.onclick = function () { location.replace(location.pathname + "?r=" + Date.now()); };
+  b.appendChild(r); document.body.appendChild(b);
+}, 8000);
+</script>
+<script type="module" src="js/main.js?v=20261213b"></script>
 </html>

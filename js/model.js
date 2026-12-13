@@ -2,10 +2,10 @@
 // optional base plate. solveObject() turns the editable settings into the
 // printable parts (outlines + heights) that the viewport draws and the
 // exporters write. All sizes are millimetres.
-import * as P from "./clip.js";
-import { nearestFilament, luminance } from "./colors.js";
-import { solveMesh, meshWorldBounds, packMesh, unpackMesh } from "./mesh.js";
-import { backArt, BACK_DEFAULTS, backFontVersion } from "./backplate.js";
+import * as P from "./clip.js?v=20261213b";
+import { nearestFilament, luminance } from "./colors.js?v=20261213b";
+import { solveMesh, meshWorldBounds, packMesh, unpackMesh } from "./mesh.js?v=20261213b";
+import { backArt, BACK_DEFAULTS, backFontVersion } from "./backplate.js?v=20261213b";
 
 export const APP_NAME = "StackLite";
 

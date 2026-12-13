@@ -4,9 +4,9 @@
 import * as THREE from "../vendor/three.module.min.js";
 import { OrbitControls } from "../vendor/OrbitControls.js";
 import { TransformControls } from "../vendor/TransformControls.js";
-import { partGeometry, toShapes } from "./geometry.js";
-import { solveObject } from "./model.js";
-import { displayMesh } from "./mesh.js";
+import { partGeometry, toShapes } from "./geometry.js?v=20261213b";
+import { solveObject } from "./model.js?v=20261213b";
+import { displayMesh } from "./mesh.js?v=20261213b";
 
 THREE.Object3D.DEFAULT_UP.set(0, 0, 1);
 const SEL = new THREE.Color("#f6c99a");

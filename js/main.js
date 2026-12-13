@@ -1,17 +1,17 @@
 // StackLite app shell: pages, menus, tools, outliner, properties, undo,
 // autosave and the import / export flows. The name lives in APP_NAME only.
-import * as P from "./clip.js";
+import * as P from "./clip.js?v=20261213b";
 import { APP_NAME, PLATES, newProject, newObject, newLayer, newId, applyStackStyle, solveObject, partStats, worldBounds,
-  slotsFor, serialize, deserialize, touch, snapper, swapPlan, isBands, movedPaths, massScale, isMesh } from "./model.js";
+  slotsFor, serialize, deserialize, touch, snapper, swapPlan, isBands, movedPaths, massScale, isMesh } from "./model.js?v=20261213b";
 import { readModel, selectFrom, selectColour, selectFacing, growSet, brushPick, attached, averageNormal, rotateGeo, subMesh,
-  compactColours, settle, boxOf, pruneBlobs, liveArrays } from "./mesh.js";
-import { FILAMENTS, nearestFilament, parsePalette, hexDelta, luminance } from "./colors.js";
-import { fileToImage, imageToLayers, svgToLayers } from "./trace.js";
-import { Viewport } from "./viewport.js";
-import { DESIGNS, GROUPS, designById, drawThumb, thinnestVerdict, BACK_DEFAULTS, loadBackFont, WEIGHT_MIN, WEIGHT_MAX, ZOOM_MIN, ZOOM_MAX, SHIFT_MAX } from "./backplate.js";
-import { exportAs, insideClaude } from "./exporters.js";
-import * as projects from "./projects.js";
-import { FONTS, defaultText, loadFont, layoutText, readFontFile } from "./text.js";
+  compactColours, settle, boxOf, pruneBlobs, liveArrays } from "./mesh.js?v=20261213b";
+import { FILAMENTS, nearestFilament, parsePalette, hexDelta, luminance } from "./colors.js?v=20261213b";
+import { fileToImage, imageToLayers, svgToLayers } from "./trace.js?v=20261213b";
+import { Viewport } from "./viewport.js?v=20261213b";
+import { DESIGNS, GROUPS, designById, drawThumb, thinnestVerdict, BACK_DEFAULTS, loadBackFont, WEIGHT_MIN, WEIGHT_MAX, ZOOM_MIN, ZOOM_MAX, SHIFT_MAX } from "./backplate.js?v=20261213b";
+import { exportAs, insideClaude } from "./exporters.js?v=20261213b";
+import * as projects from "./projects.js?v=20261213b";
+import { FONTS, defaultText, loadFont, layoutText, readFontFile } from "./text.js?v=20261213b";
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];

@@ -7,8 +7,8 @@
 // the base plate, so the plate side shows it when the print is turned over
 // left to right. Lines keep their real widths (they are printable mm): a base
 // bigger than 200 mm scales the design up, so lines only get thicker.
-import * as P from "./clip.js";
-import { traceLabel, smoothRing } from "./trace.js";
+import * as P from "./clip.js?v=20261213b";
+import { traceLabel, smoothRing } from "./trace.js?v=20261213b";
 
 const A = globalThis.PBArt;
 const CANVAS_MM = A ? A.W : 200;
