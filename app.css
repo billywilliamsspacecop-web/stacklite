@@ -468,3 +468,44 @@ button.tile:hover { border-color: var(--peach); }
 .bp-field span { color: var(--muted); font-size: 12px; letter-spacing: .06em; text-transform: uppercase; }
 .bp-field input { font: inherit; font-size: 16px; padding: 12px; min-height: 48px; background: var(--panel); color: var(--text); border: 1px solid var(--line2); }
 .bp-field input:focus { outline: none; border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+
+/* ---------- workspaces: Logo design / Game design ---------- */
+.drop-head { display: block; padding: 6px 12px 2px; color: var(--muted); font-size: 10px; letter-spacing: .08em; text-transform: uppercase; }
+.drop button[data-mode-pick].on::after { content: "●"; color: var(--accent); }
+.mode-chip { flex: none; background: none; border: 1px solid var(--line2); color: var(--accent); font: inherit; font-weight: 700; letter-spacing: .06em; padding: 2px 7px; }
+.mode-chip:hover { border-color: var(--accent); }
+.ws-pick { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.ws { display: flex; flex-direction: column; gap: 6px; text-align: left; background: var(--bg); border: 1px solid var(--line2); padding: 14px; color: var(--text); font: inherit; min-height: 44px; }
+.ws b { font-family: var(--display); font-size: 26px; font-weight: 800; letter-spacing: .02em; text-transform: uppercase; line-height: 1; }
+.ws span { color: var(--muted); }
+.ws i { font-style: normal; font-size: 11px; color: var(--dim); }
+.ws:hover { border-color: var(--muted); }
+.ws.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.ws.on b::after { content: " · last used"; font-family: var(--mono); font-size: 10px; font-weight: 500; letter-spacing: 0; text-transform: none; color: var(--accent); vertical-align: middle; }
+@media (max-width: 560px) { .ws-pick { grid-template-columns: 1fr; } .ws b { font-size: 22px; } }
+.btn.on { border-color: var(--accent); color: var(--accent); }
+
+/* tutorial: a ring on what it talks about, a card that never blocks the app */
+#tour { position: fixed; inset: 0; z-index: 95; pointer-events: none; }
+#tour-ring { position: fixed; border: 2px solid var(--accent); box-shadow: 0 0 0 9999px rgba(10,10,9,.45); transition: all .25s ease; pointer-events: none; }
+#tour-card { position: fixed; left: 50%; transform: translateX(-50%); width: min(400px, calc(100vw - 24px)); background: var(--panel); border: 1px solid var(--accent); padding: 14px; pointer-events: auto; box-shadow: 0 10px 30px rgba(0,0,0,.6); transition: top .25s ease, bottom .25s ease; }
+#tour-kicker { color: var(--accent); font-size: 10px; letter-spacing: .08em; text-transform: uppercase; }
+#tour-title { display: block; font-family: var(--display); font-size: 24px; font-weight: 800; text-transform: uppercase; margin-top: 4px; }
+#tour-text { margin: 6px 0 0; line-height: 1.45; }
+#tour-card .btns .btn { min-height: 36px; padding: 6px 14px; }
+#tour-card .btn:disabled { opacity: .4; }
+
+/* a plain dialog (game export) */
+#dlg { position: fixed; inset: 0; z-index: 92; display: grid; place-items: center; }
+.dlg-scrim { position: absolute; inset: 0; background: rgba(10,10,9,.6); }
+.dlg-box { position: relative; width: min(520px, calc(100vw - 20px)); max-height: calc(100vh - 40px); overflow: auto; background: var(--panel); border: 1px solid var(--line2); box-shadow: 0 12px 36px rgba(0,0,0,.6); animation: dlg-in .18s ease-out; }
+@keyframes dlg-in { from { transform: translateY(10px) scale(.98); opacity: 0; } }
+.dlg-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; border-bottom: 1px solid var(--line2); }
+.dlg-head b { font-family: var(--display); font-size: 22px; font-weight: 800; text-transform: uppercase; }
+.dlg-body { padding: 12px 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+.fmt-list { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.fmt { display: flex; flex-direction: column; gap: 4px; text-align: left; background: var(--bg); border: 1px solid var(--line2); padding: 10px; color: var(--text); font: inherit; min-height: 64px; }
+.fmt b { color: var(--accent); }
+.fmt span { color: var(--muted); font-size: 11px; line-height: 1.35; }
+.fmt:hover { border-color: var(--accent); }
+@media (max-width: 480px) { .fmt-list { grid-template-columns: 1fr; } }

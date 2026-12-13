@@ -1,17 +1,19 @@
 // StackLite app shell: pages, menus, tools, outliner, properties, undo,
 // autosave and the import / export flows. The name lives in APP_NAME only.
-import * as P from "./clip.js?v=20261213d";
+import * as P from "./clip.js?v=20261213e";
 import { APP_NAME, PLATES, newProject, newObject, newLayer, newId, applyStackStyle, solveObject, partStats, worldBounds,
-  slotsFor, serialize, deserialize, touch, snapper, swapPlan, isBands, movedPaths, massScale, isMesh } from "./model.js?v=20261213d";
+  slotsFor, serialize, deserialize, touch, snapper, swapPlan, isBands, movedPaths, massScale, isMesh } from "./model.js?v=20261213e";
 import { readModel, selectFrom, selectColour, selectFacing, growSet, brushPick, attached, averageNormal, rotateGeo, subMesh,
-  compactColours, settle, boxOf, pruneBlobs, liveArrays } from "./mesh.js?v=20261213d";
-import { FILAMENTS, nearestFilament, parsePalette, hexDelta, luminance } from "./colors.js?v=20261213d";
-import { fileToImage, imageToLayers, svgToLayers } from "./trace.js?v=20261213d";
-import { Viewport } from "./viewport.js?v=20261213d";
-import { DESIGNS, GROUPS, designById, drawThumb, thinnestVerdict, BACK_DEFAULTS, loadBackFont, WEIGHT_MIN, WEIGHT_MAX, ZOOM_MIN, ZOOM_MAX, SHIFT_MAX } from "./backplate.js?v=20261213d";
-import { exportAs, insideClaude } from "./exporters.js?v=20261213d";
-import * as projects from "./projects.js?v=20261213d";
-import { FONTS, defaultText, loadFont, layoutText, readFontFile } from "./text.js?v=20261213d";
+  compactColours, settle, boxOf, pruneBlobs, liveArrays, weld } from "./mesh.js?v=20261213e";
+import { FILAMENTS, nearestFilament, parsePalette, hexDelta, luminance } from "./colors.js?v=20261213e";
+import { fileToImage, imageToLayers, svgToLayers } from "./trace.js?v=20261213e";
+import { Viewport } from "./viewport.js?v=20261213e";
+import { DESIGNS, GROUPS, designById, drawThumb, thinnestVerdict, BACK_DEFAULTS, loadBackFont, WEIGHT_MIN, WEIGHT_MAX, ZOOM_MIN, ZOOM_MAX, SHIFT_MAX } from "./backplate.js?v=20261213e";
+import { exportAs, insideClaude } from "./exporters.js?v=20261213e";
+import { PRESETS, presetOf, UNITS, GAME_PALETTE } from "./presets.js?v=20261213e";
+import { STARTERS, STARTER_IDS, starterGen, buildStarter } from "./starters.js?v=20261213e";
+import * as projects from "./projects.js?v=20261213e";
+import { FONTS, defaultText, loadFont, layoutText, readFontFile } from "./text.js?v=20261213e";
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -41,13 +43,14 @@ $$("[data-appname]").forEach((e) => (e.textContent = APP_NAME));
 }
 
 // ---------------- settings ----------------
-const DEFAULTS = { plate: "a1", importWidth: 100, colors: "auto", maxColors: 4, stack: "bands", style: "stepped", autosave: true, base: true, preview: 250000 };
+const DEFAULTS = { plate: "a1", importWidth: 100, colors: "auto", maxColors: 4, stack: "bands", style: "stepped", autosave: true, base: true, preview: 250000, preset: null, units: "m" };
 let settings = { ...DEFAULTS, ...store.get("stacklite.settings", {}) };
 const saveSettings = () => store.set("stacklite.settings", settings);
 
 // ---------------- state ----------------
 let project = newProject();
-applyPlatePreset(settings.plate);
+project.mode = settings.preset || "logo";
+applyModePlate();
 let sel = { objId: null, layerId: null };
 let ptab = "object";
 let tool = "select";
@@ -94,6 +97,14 @@ function selectedTris(o) {
 }
 const kTris = (n) => (n >= 1e6 ? `${r2(n / 1e6)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : `${n}`);
 
+/** The workspace the open project uses (Logo design or Game design). */
+function isGame() { return project.mode === "game"; }
+function preset() { return presetOf(project); }
+/** A fresh plate for the project's workspace: the chosen printer, or the game plane. */
+function applyModePlate() {
+  if (isGame()) Object.assign(project.plate, PRESETS.game.plate);
+  else applyPlatePreset(settings.plate === "game" ? "a1" : settings.plate);
+}
 function applyPlatePreset(key) {
   const p = PLATES[key] || PLATES.a1;
   project.plate.preset = key;
@@ -167,6 +178,7 @@ function restore(str) {
   else sel = keep;
   if (fsel && !facesOf(project.objects.find((o) => o.id === fsel.objId && isMesh(o)))) clearFaces();
   view.setPlate(project.plate);
+  applyMode();
   refresh({ props: true });
 }
 function undo() {
@@ -248,7 +260,7 @@ function openProjectData(text, id, name) {
   if (!id) scheduleSave(); else { edits = 0; projChip(); }
   sel = { objId: project.objects[0]?.id || null, layerId: null }; expanded = new Set(project.objects.map((o) => o.id));
   clearFaces();
-  view.setPlate(project.plate); refresh({ props: true }); showPage(null); view.frame();
+  view.setPlate(project.plate); applyMode(); refresh({ props: true }); showPage(null); view.frame();
   if (id) store.set("stacklite.last", id);
 }
 async function openProject(id) {
@@ -263,12 +275,12 @@ async function openProject(id) {
   finally { busy(null); }
 }
 /** Leave the open project for a fresh one: save it first, then start clean. */
-async function freshProject() {
+async function freshProject(mode = settings.preset || project.mode || "logo") {
   await settleOpen();
-  project = newProject(); applyPlatePreset(settings.plate); pid = null; edits = 0; savedAt = 0; lastThumb = 0;
+  project = newProject(); project.mode = PRESETS[mode] ? mode : "logo"; applyModePlate(); pid = null; edits = 0; savedAt = 0; lastThumb = 0;
   sel = { objId: null, layerId: null }; clearFaces();
   undoStack.length = 0; redoStack.length = 0; undoStack.push(snapshot());
-  view.setPlate(project.plate); refresh({ props: true }); view.frame(); projChip();
+  view.setPlate(project.plate); applyMode(); refresh({ props: true }); view.frame(); projChip();
 }
 // Before this, StackLite kept only the last project, in localStorage: give it a card.
 async function migrateOldAutosave() {
@@ -298,11 +310,12 @@ function refresh({ props = false } = {}) {
 function hud() {
   const pl = project.plate;
   const preset = PLATES[pl.preset];
-  let s = `<b>${esc(preset && pl.preset !== "custom" ? preset.label : "Custom plate")}</b><br>${pl.w} × ${pl.d} mm · Z ${pl.h} mm`;
+  const mmText = (v) => (v >= 1000 ? `${r2(v / 1000)} m` : `${r2(v)} mm`);
+  let s = isGame() ? `<b>Game plane</b><br>${mmText(pl.w)} × ${mmText(pl.d)} · up to ${mmText(pl.h)}` : `<b>${esc(preset && pl.preset !== "custom" ? preset.label : "Custom plate")}</b><br>${pl.w} × ${pl.d} mm · Z ${pl.h} mm`;
   const o = curObj();
   if (o) {
     const wb = worldBounds(o, solveObject(o, project.print));
-    if (wb) s += `<br><b>${esc(o.name)}</b> ${r2(wb.x1 - wb.x0)} × ${r2(wb.y1 - wb.y0)} × ${r2(wb.z1)} mm`;
+    if (wb) s += isGame() ? `<br><b>${esc(o.name)}</b> ${mmText(wb.x1 - wb.x0)} × ${mmText(wb.y1 - wb.y0)} × ${mmText(wb.z1)}` : `<br><b>${esc(o.name)}</b> ${r2(wb.x1 - wb.x0)} × ${r2(wb.y1 - wb.y0)} × ${r2(wb.z1)} mm`;
     if (isMesh(o)) { const pv = view.previewInfo(o.id); s += `<br>${kTris(o.mesh.tcol.length)} triangles${pv ? ` · preview ${kTris(pv.shown)}` : ""}${facesOf(o)?.n ? ` · <b>${facesOf(o).n.toLocaleString()}</b> picked` : ""}`; }
     const l = curLayer();
     if (l) s += `<br>Layer <b>${esc(l.name)}</b>`;
@@ -321,14 +334,14 @@ function checkPlate() {
   }
   plateBad = bad.length > 0;
   view.setPlateWarning(plateBad);
-  if (plateBad) status(`Off the plate: ${bad.join(", ")}. Move or scale it inside the ${w} × ${d} mm area.`, "bad");
+  if (plateBad) status(isGame() ? `Off the plane: ${bad.join(", ")}. Move it, or make the plane bigger in Print › Plane size.` : `Off the plate: ${bad.join(", ")}. Move or scale it inside the ${w} × ${d} mm area.`, "bad");
 }
 function stats() {
   const { slots } = slotsFor(project);
   let g = 0;
   for (const o of project.objects) if (o.visible) for (const p of solveObject(o, project.print).parts) g += partStats(p, project.print).grams * massScale(o);
   const sw = project.objects.length ? swapPlan(project).swaps : 0;
-  $("#status-stats").innerHTML = project.objects.length ? `<b>${slots.length}</b> colour${slots.length === 1 ? "" : "s"} · <b>${sw}</b> swap${sw === 1 ? "" : "s"} · ≈<b>${g.toFixed(1)}</b> g` : "";
+  $("#status-stats").innerHTML = project.objects.length && isGame() ? `<b>${slots.length}</b> colour${slots.length === 1 ? "" : "s"} · <b>${sw.toLocaleString()}</b> swap${sw === 1 ? "" : "s"} if printed` : project.objects.length ? `<b>${slots.length}</b> colour${slots.length === 1 ? "" : "s"} · <b>${sw}</b> swap${sw === 1 ? "" : "s"} · ≈<b>${g >= 1000 ? (g / 1000).toFixed(g >= 1e5 ? 0 : 1) : g.toFixed(1)}</b> ${g >= 1000 ? "kg" : "g"}` : "";
 }
 function status(msg, cls) { const el = $("#status-msg"); el.textContent = msg; el.className = "msg " + (cls || ""); }
 let toastTimer;
@@ -435,6 +448,7 @@ function objectProps(o) {
       row("", chk("obj.mirror", o.mirror, "Mirror left to right")) +
       (wb ? `<p class="note">Footprint ${r2(wb.x1 - wb.x0)} × ${r2(wb.y1 - wb.y0)} mm, ${r2(wb.z1)} mm tall.</p>` : "") +
       `<div class="btns"><button class="btn" data-act="center">Centre</button><button class="btn" data-act="fit">Fit to plate</button><button class="btn" data-act="duplicate">Duplicate</button><button class="btn danger" data-act="delete-obj">Delete</button></div>`) +
+    arraySection(o) +
     sect("STACK", row("Stacking", seg("obj.stackMode", o.stackMode || "inlay", [["bands", "Bands"], ["inlay", "Inlay"]]), "Bands: each colour sits on top of the one below, so the printer only swaps filament between bands. Inlay: every colour runs up from the base, which swaps on every layer") +
       (isBands(o) ? row("", chk("obj.outerWalls", !!o.outerWalls, "Colour the outer walls"), "Each colour also runs down its own outside edge, so the sides show the right colour. Costs extra swaps on the layers under it") +
         (o.outerWalls ? row("Wall width", num("obj.wallW", o.wallW || 0.8, { step: 0.4, min: 0.4 })) : "") : "") +
@@ -523,6 +537,7 @@ function modelProps(o) {
       (pv ? ` The view shows a lighter copy (${kTris(pv.shown)} triangles); export keeps all ${kTris(pv.full)}.` : " Export keeps every triangle.") + `</p>` +
       (wb && wb.zmin < -0.01 ? `<p class="note bad">A moved part goes ${r2(-wb.zmin)} mm below the plate.</p>` : "") +
       `<div class="btns"><button class="btn" data-act="center">Centre</button><button class="btn" data-act="fit">Fit to plate</button><button class="btn" data-act="duplicate">Duplicate</button><button class="btn danger" data-act="delete-obj">Delete</button></div>`) +
+    (o.gen ? shapeSection(o) : "") + arraySection(o) +
     sect("LAY IT ON THE PLATE", `<div class="btns"><button class="btn" data-act="model-turn-x">Tip forward 90°</button><button class="btn" data-act="model-turn-y">Roll sideways 90°</button>${n ? `<button class="btn primary" data-act="faces-floor" title="Turn the model so the picked faces sit flat on the plate">Picked faces down</button>` : ""}</div><p class="note">Pick a flat face and press “Picked faces down” to stand the model on it.</p>`) +
     sect("PICK FACES", row("Click picks", seg("mopt.mode", mopts.mode, [["piece", "Piece"], ["smooth", "Smooth area"], ["colour", "Colour"], ["face", "One face"], ["brush", "Brush"]])) +
       row("Each click", seg("mopt.how", mopts.how, [["replace", "New pick"], ["add", "Adds"], ["remove", "Takes away"]]), "Shift and Alt do the same with a mouse") +
@@ -534,7 +549,7 @@ function modelProps(o) {
     const own = m.colors.map((hex, i) => [hex, i]).filter(([hex], i, a) => a.findIndex(([h]) => h.toUpperCase() === hex.toUpperCase()) === i);
     html += sect(`PICKED · ${n.toLocaleString()} FACE${n === 1 ? "" : "S"}`,
       row("Paint", `<input type="color" data-paint-pick="1" value="#ffffff">`, "Any colour") +
-      `<div class="swatches">${own.map(([hex]) => `<button title="${esc(nearestFilament(hex).name)} (on this model)" data-paint="${esc(hex)}" style="background:${esc(hex)};outline:2px solid #f6c99a55"></button>`).join("")}${FILAMENTS.map((x) => `<button title="${esc(x.name)}" data-paint="${x.hex}" style="background:${x.hex}"></button>`).join("")}</div>` +
+      `<div class="swatches">${own.map(([hex]) => `<button title="${esc(nearestFilament(hex).name)} (on this model)" data-paint="${esc(hex)}" style="background:${esc(hex)};outline:2px solid #f6c99a55"></button>`).join("")}${(isGame() ? GAME_PALETTE.map((h) => ({ hex: h, name: h })) : FILAMENTS).map((x) => `<button title="${esc(x.name)}" data-paint="${x.hex}" style="background:${x.hex}"></button>`).join("")}</div>` +
       `<div class="btns"><button class="btn primary" data-act="faces-group" title="Make these faces a part you can move, turn and resize">Make a part</button><button class="btn" data-act="faces-split" title="Take these faces out as their own object on the plate">Split off</button><button class="btn danger" data-act="faces-delete">Delete faces</button></div>`);
   }
   html += sect("PARTS", (m.groups.length ? m.groups.slice().reverse().map((g) => `<div class="ol-row layer${sel.layerId === g.id ? " sel" : ""}" data-pick-group="${g.id}" style="padding-left:8px"><span class="sw" style="background:transparent;border:1px dashed #a9a99a"></span><span class="nm">${esc(g.name)}</span><span class="meta">${kTris(g.tris.length)}</span></div>`).join("") : `<p class="note">No parts yet. Pick faces, then “Make a part” to move, turn or resize them on their own, like the pieces of a logo.</p>`) +
@@ -561,7 +576,7 @@ function meshColorProps(o) {
   const m = o.mesh, area = solveObject(o, project.print).mesh.area;
   const total = area.reduce((a, v) => a + v, 0) || 1;
   return sect("COLOURS ON " + esc(o.name.toUpperCase()), m.colors.map((hex, i) => area[i] > 0 ? row(`<span class="sw" style="display:inline-block;width:12px;height:12px;vertical-align:-1px;background:${esc(hex)}"></span> ${Math.max(1, Math.round((area[i] / total) * 100))}%`,
-    `<input type="color" data-mcolor="${i}" value="${esc(hex.toLowerCase())}"><span class="unit">${esc(nearestFilament(hex).name)}</span><button class="btn" data-mcol-pick="${i}" style="margin-left:auto">Pick</button>`) : "").join("") +
+    `<input type="color" data-mcolor="${i}" value="${esc(hex.toLowerCase())}"><span class="unit">${esc(nearestFilament(hex).name)}</span>${isGame() ? `<button class="btn${Math.min(gslot, m.colors.length - 1) === i ? " on" : ""}" data-gslot="${i}" title="The game palette repaints this colour" style="margin-left:auto">Target</button>` : ""}<button class="btn" data-mcol-pick="${i}" style="${isGame() ? "" : "margin-left:auto"}">Pick</button>`) : "").join("") +
     `<p class="note">Change a colour here to repaint every face that uses it. “Pick” selects those faces so you can paint or move just them.</p>`);
 }
 
@@ -669,6 +684,7 @@ function colorProps(o) {
       (slots.length > 4 ? `<p class="note warn">${slots.length} colours. One AMS lite holds 4; the Print tab shows when to swap spools by hand.</p>` : `<p class="note">Fits the AMS lite: load once, no hand swaps.</p>`) +
       `<div class="btns"><button class="btn" data-act="snap-all">Snap all to filaments</button>${slots.length > 4 ? `<button class="btn primary" data-act="fit-colours">Fit to 4 colours</button>` : ""}</div>`;
   })());
+  if (isGame()) html = paletteSection(o) + html;
   if (!o) return html + sect("IMPORT", `<p class="note">Select an imported object to change how its colours were split.</p>`);
   if (isMesh(o)) return html + meshColorProps(o);
   html += sect("SPLIT " + esc(o.name.toUpperCase()), (src ? "" : `<p class="note">This object wasn't imported from a picture, so it can't be re-split. Its layers can still be recoloured one by one.</p>`) +
@@ -687,7 +703,8 @@ function colorProps(o) {
   return html;
 }
 function defaultImportOpts() {
-  return { colors: settings.colors, maxColors: settings.maxColors, detail: 700, smooth: 2, clean: 1, removeBg: "auto", palMode: "image", palette: [], widthMm: settings.importWidth };
+  const P = preset();
+  return { colors: settings.colors, maxColors: isGame() ? 0 : settings.maxColors, detail: Math.min(1400, Math.round(700 * P.traceDetail / 100) * 100), smooth: 2, clean: 1, removeBg: "auto", palMode: "image", palette: [], widthMm: isGame() ? P.importWidth : settings.importWidth };
 }
 
 function printProps() {
@@ -703,9 +720,9 @@ function printProps() {
     if (s.thinPct > 8 && o.scale <= 1.01) warn.push(`${esc(o.name)} › ${esc(p.name)}: ${Math.round(s.thinPct)}% thinner than the nozzle`);
   }
   const total = per.reduce((a, b) => a + b, 0);
-  return sect("PLATE", row("Printer", `<select data-bind="plate.preset">${Object.entries(PLATES).map(([k, v]) => `<option value="${k}" ${pl.preset === k ? "selected" : ""}>${esc(v.label)}</option>`).join("")}</select>`) +
+  return (isGame() ? planeSection() : sect("PLATE", row("Printer", `<select data-bind="plate.preset">${Object.entries(PLATES).filter(([k]) => k !== "game").map(([k, v]) => `<option value="${k}" ${pl.preset === k ? "selected" : ""}>${esc(v.label)}</option>`).join("")}</select>`) +
       (pl.preset === "custom" ? row("Width", num("plate.w", pl.w, { step: 10, min: 50 })) + row("Depth", num("plate.d", pl.d, { step: 10, min: 50 })) + row("Height", num("plate.h", pl.h, { step: 10, min: 20 })) : "") +
-      `<p class="note">Work area ${pl.w} × ${pl.d} mm. The red X and green Y lines mark the front-left corner, same as the printer.</p>`) +
+      `<p class="note">Work area ${pl.w} × ${pl.d} mm. The red X and green Y lines mark the front-left corner, same as the printer.</p>`)) +
     sect("LAYERS", row("Layer height", `<select data-bind="print.layer">${[0.08, 0.12, 0.16, 0.2, 0.24, 0.28].map((v) => `<option value="${v}" ${pr.layer === v ? "selected" : ""}>${v} mm</option>`).join("")}</select>`) +
       row("First layer", `<select data-bind="print.first">${[0.12, 0.16, 0.2, 0.24, 0.28].map((v) => `<option value="${v}" ${pr.first === v ? "selected" : ""}>${v} mm</option>`).join("")}</select>`) +
       row("Nozzle", `<select data-bind="print.nozzle">${[0.2, 0.4, 0.6, 0.8].map((v) => `<option value="${v}" ${pr.nozzle === v ? "selected" : ""}>${v} mm</option>`).join("")}</select>`) +
@@ -714,7 +731,8 @@ function printProps() {
     sect("FILAMENT", slots.length ? `<table class="stats"><tr><th>Slot</th><th>Colour</th><th>≈ g</th></tr>${slots.map((s, i) => `<tr><td>${i + 1}</td><td style="text-align:left"><span style="display:inline-block;width:12px;height:12px;vertical-align:-1px;background:${s.hex}"></span> ${esc(s.name)}</td><td>${per[i].toFixed(1)}</td></tr>`).join("")}<tr><th>Total</th><th></th><th>${total.toFixed(1)}</th></tr></table><p class="note">Tallest point ${r2(maxZ)} mm. PLA at ${pr.density} g/cm³, solid fill; the slicer's real figure will be lower.</p>` : `<p class="note">Nothing to print yet.</p>`) +
     (warn.length || plateBad ? sect("CHECKS", (plateBad ? `<p class="note bad">Something is off the plate.</p>` : "") + warn.map((w) => `<p class="note warn">${w}</p>`).join("")) : "") +
     sect("EXPORT", `<div class="btns" style="flex-direction:column;align-items:stretch">
-      <button class="btn primary" data-act="export-3mf">3MF for Bambu Studio (colours on slots)</button>
+      <button class="btn${isGame() ? " primary" : ""}" data-act="export-game">For games: GLB, glTF, OBJ or FBX…</button>
+      <button class="btn${isGame() ? "" : " primary"}" data-act="export-3mf">3MF for Bambu Studio (colours on slots)</button>
       <button class="btn" data-act="export-stl">STL, one piece</button>
       <button class="btn" data-act="export-stl-colors">STL, one file per colour</button>
       <button class="btn" data-act="export-svg">SVG of the layers</button>
@@ -723,6 +741,14 @@ function printProps() {
       (insideClaude() ? `<p class="note">Inside Claude, print files come zipped: unzip and open the .3mf in Bambu Studio.</p>` : ""));
 }
 
+const PLANES = [[2500, "2.5 m"], [5000, "5 m"], [10000, "10 m"], [25000, "25 m"]];
+function planeSection() {
+  const pl = project.plate, m = (v) => r2(v / 1000);
+  return sect("PLANE SIZE", row("Width", num("plane.w", m(pl.w), { step: 0.5, min: 0.1, unit: "m" })) + row("Depth", num("plane.d", m(pl.d), { step: 0.5, min: 0.1, unit: "m" })) +
+    row("Height", num("plane.h", m(pl.h), { step: 0.5, min: 0.1, unit: "m" }), "How tall things can go before the plane warns") +
+    `<div class="btns">${PLANES.map(([v, l]) => `<button class="btn${pl.w === v && pl.d === v ? " on" : ""}" data-plane="${v}">${l}</button>`).join("")}</div>` +
+    `<p class="note">Sizes are real-world: 1 m here is 1 m in Unity or Unreal, about 3.6 studs in Roblox. Grow the plane for stages and levels; the grid lines are every ${pl.w > 6000 ? "1 m, bold every 5 m" : "10 cm, bold every 50 cm"}.</p>`);
+}
 function swapSection() {
   if (!project.objects.some((o) => o.visible)) return "";
   const plan = swapPlan(project);
@@ -744,7 +770,7 @@ function swapSection() {
 // live binding for inputs in the properties panel
 function resolveBind(bind) {
   const [head, ...rest] = bind.split(".");
-  let target = { obj: curObj(), layer: curLayer(), plate: project.plate, print: project.print, size: curObj(), imp: curObj(), text: curLayer()?.text, group: curGroup(), mopt: mopts }[head];
+  let target = { obj: curObj(), layer: curLayer(), plate: project.plate, plane: project.plate, print: project.print, size: curObj(), imp: curObj(), text: curLayer()?.text, group: curGroup(), mopt: mopts }[head];
   if (!target) return null;
   const key = rest.pop();
   for (const k of rest) target = target[k];
@@ -780,6 +806,7 @@ function applyValue(el, live) {
   } else if (head === "obj" && key === "scalePct") { target.scale = Math.max(0.01, v / 100); view.updateObjectTransform(target); }
   else if (head === "layer" && key === "scalePct") { if (v <= 0) return; target.scale = v / 100; }
   else if (head === "plate" && key === "preset") { applyPlatePreset(v); view.setPlate(project.plate); }
+  else if (head === "plane") { if (!(v > 0)) return; const old = project.plate[key]; project.plate[key] = Math.round(v * 1000); recentre(old, key); view.setPlate(project.plate); }
   else {
     target[key] = v;
     if (head === "obj" && key === "name") target.autoName = false;
@@ -800,6 +827,7 @@ $("#props").addEventListener("input", (e) => {
   if (el.dataset.bind && !el.dataset.bind.startsWith("imp.") && el.type !== "checkbox" && el.tagName !== "SELECT") applyValue(el, true);
   if (el.dataset.recolor) { const l = curObj()?.layers.find((x) => x.id === el.dataset.recolor); if (l) { l.color = el.value.toUpperCase(); view.sync(project, sel); } }
   if (el.dataset.bind?.startsWith("mopt.")) applyValue(el, true);
+  if (el.dataset.gen === "bevel") el.nextElementSibling.textContent = `${el.value} mm`;
   if (el.dataset.imp && el.type === "range") el.nextElementSibling.textContent = el.dataset.imp === "detail" ? el.value + "px" : el.value;
 });
 $("#props").addEventListener("change", (e) => {
@@ -811,6 +839,15 @@ $("#props").addEventListener("change", (e) => {
     commit(`Repainted ${nearestFilament(el.value).name}`); refresh({ props: true }); return;
   }
   if (el.dataset.paintPick) { const o = curObj(); if (isMesh(o)) paintFaces(o, el.value); return; }
+  if (el.dataset.gpaintPick) return gamePaint(el.value);
+  if (el.dataset.arr) { const v = +el.value; if (isFinite(v)) arr[el.dataset.arr] = el.dataset.arr === "gap" ? v : Math.max(1, Math.min(30, Math.round(v))); renderProps(); return; }
+  if (el.dataset.gen) {
+    const o = curObj(); if (!o?.gen) return;
+    const v = +el.value; if (!isFinite(v)) return;
+    const [k, i] = el.dataset.gen.split(".");
+    if (k === "size") { if (v < 1) return; o.gen.size[+i] = v; } else o.gen[k] = Math.max(0, v);
+    return rebuildStarter(o, k === "size" ? "Resized the shape" : "Bevel changed");
+  }
   if (el.dataset.bind) {
     if (el.dataset.bind.startsWith("mopt.")) return;
     if (el.dataset.bind.startsWith("imp.")) { importOpts()[el.dataset.bind.slice(4)] = parseFloat(el.value); return; }
@@ -829,6 +866,9 @@ $("#props").addEventListener("click", (e) => {
   if (b.dataset.pickLayer) { sel.layerId = b.dataset.pickLayer; ptab = "layer"; refresh({ props: true }); return; }
   if (b.dataset.pickGroup) { const o = curObj(); sel.layerId = b.dataset.pickGroup; ptab = "layer"; const g = curGroup(); if (g) setFaces(o, g.tris); refresh({ props: true }); return; }
   if (b.dataset.paint) { const o = curObj(); if (isMesh(o)) paintFaces(o, b.dataset.paint); return; }
+  if (b.dataset.gpaint) return gamePaint(b.dataset.gpaint);
+  if (b.dataset.gslot != null) { gslot = +b.dataset.gslot; renderProps(); return; }
+  if (b.dataset.plane) return setPlane(+b.dataset.plane);
   if (b.dataset.mcolPick != null) { const o = curObj(); if (isMesh(o)) { setFaces(o, selectColour(o.mesh, +b.dataset.mcolPick)); ptab = "object"; refresh({ props: true }); } return; }
   if (b.dataset.swatch) {
     const r = resolveBind(b.dataset.swatch); if (!r) return;
@@ -842,6 +882,7 @@ $("#props").addEventListener("click", (e) => {
     else if (k === "obj.stackMode" && o) { o.stackMode = v; applyStackStyle(o, o.stackStyle || settings.style); commit(v === "bands" ? "Stacked in bands" : "Stacked as an inlay"); }
     else if (k === "imp.palMode") { importOpts().palMode = v; }
     else if (k === "mopt.how") { mopts.how = v; }
+    else if (k === "gen.detail" && o?.gen) { o.gen.detail = +v; return rebuildStarter(o, `Detail: ${b.textContent}`); }
     else if (k === "mopt.mode") { mopts.mode = v; setTool(v === "brush" ? "brush" : tool === "brush" ? "select" : tool); }
     else if (k.startsWith("text.")) { const r = resolveBind(k); if (r) { r.target[r.key] = v; rebuildText(o, curLayer(), "Text aligned", true); } return; }
     else { const r = resolveBind(k); if (r) { r.target[r.key] = v; commit(); } }
@@ -1129,7 +1170,220 @@ $("#page-back").addEventListener("click", (e) => {
 function openBackPage() { openSection("back"); }
 
 // ---------------- actions ----------------
+// ---------------- workspaces: Logo design and Game design ----------------
+// A workspace is a settings block (presets.js): plate, grid, detail, which
+// sections show, the palette and the main export. The project remembers its own.
+function recentre(old, key) {
+  if (key === "h" || !isFinite(old)) return;
+  const d = (project.plate[key] - old) / 2;
+  for (const o of project.objects) { if (key === "w") o.x = r2(o.x + d); else o.y = r2(o.y + d); }
+}
+function setPlane(v) {
+  const pl = project.plate, ow = pl.w, od = pl.d;
+  pl.w = v; pl.d = v; pl.h = Math.max(5000, Math.min(v, 10000));
+  recentre(ow, "w"); recentre(od, "d");
+  view.setPlate(pl); commit(`Plane is ${v >= 1000 ? r2(v / 1000) + " m" : v + " mm"} square`); refresh({ props: true }); view.frame();
+}
+/** Show what the open project's workspace needs and hide what it doesn't. */
+function applyMode() {
+  const P = preset();
+  document.body.dataset.mode = P.id;
+  for (const b of $$("#rail [data-sec]")) b.hidden = !P.rail.includes(b.dataset.sec);
+  for (const b of $$('#tabs [data-tab="back"], #ptabs [data-ptab="back"], #tools [data-act="back-page"]')) b.hidden = !P.rail.includes("back");
+  if (!P.rail.includes("back") && (ptab === "back" || panel.sec === "back")) { ptab = "object"; if (panel.sec === "back") panel.sec = "props"; }
+  view.previewMax = settings.preview === 0 ? 0 : Math.max(settings.preview || 0, P.preview);
+  const chip = $("#status-mode"); if (chip) chip.textContent = P.id === "game" ? "GAME" : "LOGO";
+  $$("[data-mode-pick]").forEach((b) => b.classList.toggle("on", b.dataset.modePick === P.id));
+}
+/** Start a new project in a workspace, from the title screen. */
+async function startWorkspace(id) {
+  settings.preset = id; saveSettings();
+  await freshProject(id);
+  showPage(null);
+  status(`${PRESETS[id].name}: ${id === "game" ? "a 2.5 m plane in real sizes. Add › Starter items to begin." : "a 250 mm A1 plate. Open a logo to begin."}`);
+  if (!store.get("stacklite.tour." + id, false)) setTimeout(() => startTour(id), 350);
+}
+/** Move the open project to another workspace; its objects stay. */
+function switchWorkspace(id) {
+  if (project.mode === id || (!project.mode && id === "logo")) return toast(`Already in ${PRESETS[id].name}`);
+  project.mode = id; settings.preset = id; saveSettings();
+  const big = project.objects.some((o) => { const wb = worldBounds(o, solveObject(o, project.print)); return wb && (wb.x1 - wb.x0 > 260 || wb.y1 - wb.y0 > 260); });
+  const old = { w: project.plate.w, d: project.plate.d };
+  applyModePlate();
+  recentre(old.w, "w"); recentre(old.d, "d");
+  view.setPlate(project.plate); applyMode();
+  commit(`Switched to ${PRESETS[id].name}`); refresh({ props: true }); view.frame();
+  if (id === "logo" && big) toast("Some objects are bigger than the A1 plate: select one and press Fit to plate to print it", 5000);
+  if (!store.get("stacklite.tour." + id, false)) setTimeout(() => startTour(id), 350);
+}
+
+// ---------------- starter items ----------------
+/** A starter item's mesh, welded and sitting on Z 0, ready for an object. */
+function starterMesh(gen, colors) {
+  const r = buildStarter(gen, colors);
+  const w = weld(r.pos, r.tri);
+  const tcol = new Uint8Array(w.keep.length);
+  for (let k = 0; k < w.keep.length; k++) tcol[k] = r.tcol[w.keep[k]];
+  return { geo: { pos: settle(w.pos), tri: w.tri }, colors: r.colors, tcol, info: { format: "Starter item" } };
+}
+function addStarter(type) {
+  const S = STARTERS[type]; if (!S) return;
+  const gen = starterGen(type);
+  const o = newModelObject(S.name, starterMesh(gen));
+  o.gen = gen;
+  placeBeside(o, gen.size[0], gen.size[1]);
+  // on a print plate, shrink it to fit; the game plane takes it at full size
+  if (!isGame()) { const k = Math.min(1, (project.plate.w - 20) / gen.size[0], (project.plate.d - 20) / gen.size[1], (project.plate.h - 5) / gen.size[2]); o.scale = k >= 0.1 ? Math.floor(k * 100) / 100 : +k.toPrecision(2); }
+  if (project.name === "Untitled" && !project.objects.length) project.name = S.name;
+  project.objects.push(o); sel = { objId: o.id, layerId: null }; ptab = "object"; expanded.add(o.id); clearFaces();
+  commit(`Added a ${S.name.toLowerCase()}`); refresh({ props: true }); view.frameSelection();
+  status(`${S.name}: ${S.note} Change its size, bevel and detail under Object › Shape.`);
+}
+/** Rebuild a starter item after one of its settings changed. */
+function rebuildStarter(o, msg) {
+  const S = STARTERS[o.gen.type];
+  const keep = o.mesh.colors.length >= S.colors.length ? o.mesh.colors.slice(0, S.colors.length) : null;
+  const m = starterMesh(o.gen, keep);
+  o.mesh = { geo: m.geo, colors: m.colors, tcol: m.tcol, tdel: null, groups: [], info: m.info };
+  clearFaces();
+  if (msg) commit(msg);
+  refresh({ props: true });
+}
+function shapeSection(o) {
+  const g = o.gen, S = STARTERS[g.type]; if (!S) return "";
+  const n = (k, v, opts) => `<input class="num" type="number" inputmode="decimal" data-gen="${k}" value="${esc(v)}" step="${opts.step}" min="${opts.min ?? ""}" max="${opts.max ?? ""}"><span class="unit">${opts.unit ?? "mm"}</span>`;
+  return sect(`SHAPE · ${esc(S.name.toUpperCase())}`,
+    row("Width", n("size.0", r2(g.size[0]), { step: 50, min: 10 })) + row("Depth", n("size.1", r2(g.size[1]), { step: 50, min: 10 })) + row("Height", n("size.2", r2(g.size[2]), { step: 50, min: 10 })) +
+    row("Bevel", `<input type="range" data-gen="bevel" min="0" max="${Math.round(Math.min(...g.size) * 0.2)}" step="1" value="${g.bevel}"><span class="unit">${r2(g.bevel)} mm</span>`, "Rounds off the edges") +
+    row("Detail", seg("gen.detail", g.detail, [[1, "Low"], [2, "Medium"], [3, "High"], [4, "Ultra"]]), "More sides on round parts, more bumps on rocks") +
+    `<div class="btns"><button class="btn" data-act="gen-shuffle" title="A new random variation">Shuffle</button><button class="btn" data-act="gen-reset">Reset shape</button></div>` +
+    `<p class="note">${esc(S.note)} Sizes are before the Scale above. Changing the shape keeps its colours but drops faces you painted one by one.</p>`);
+}
+const arr = { cols: 3, rows: 1, gap: 0 };
+function arraySection(o) {
+  const b = solveObject(o, project.print).bounds;
+  const unit = (v) => (v >= 1000 ? `${r2(v / 1000)} m` : `${r2(v)} mm`);
+  return sect("MIRROR AND ARRAY", `<div class="btns"><button class="btn" data-act="mirror-copy" title="A mirrored copy placed beside it">Mirror copy</button></div>` +
+    row("Columns", `<input class="num" type="number" data-arr="cols" value="${arr.cols}" min="1" max="30" step="1">`) +
+    row("Rows", `<input class="num" type="number" data-arr="rows" value="${arr.rows}" min="1" max="30" step="1">`) +
+    row("Gap", `<input class="num" type="number" data-arr="gap" value="${arr.gap}" step="${isGame() ? 50 : 1}"><span class="unit">mm</span>`, "Space between copies; 0 butts them edge to edge, good for floor and wall tiles") +
+    `<div class="btns"><button class="btn primary" data-act="make-array">Make ${arr.cols * arr.rows - 1} cop${arr.cols * arr.rows - 1 === 1 ? "y" : "ies"}</button></div>` +
+    (b ? `<p class="note">Copies step ${unit(b.w * o.scale + arr.gap)} across and ${unit(b.h * o.scale + arr.gap)} back.</p>` : ""));
+}
+function copyOf(o, name) {
+  const c = deserialize(serialize({ ...project, objects: [o] })).objects[0];
+  c.id = newId("o"); c.layers.forEach((l) => (l.id = newId("l"))); c.name = name;
+  return c;
+}
+let gslot = 0; // which colour the game palette repaints when no faces are picked
+function paletteSection(o) {
+  const n = isMesh(o) ? facesOf(o)?.n || 0 : 0;
+  const target = !o ? "Select an object, then tap a colour." : isMesh(o) ? (n ? `Tap a colour to paint the ${n.toLocaleString()} picked faces.` : `Tap a colour to repaint colour ${Math.min(gslot, o.mesh.colors.length - 1) + 1} (marked below), or pick faces first.`) : curLayer() ? `Tap a colour for the layer ${esc(curLayer().name)}.` : "Pick a layer, then tap a colour.";
+  return sect("GAME PALETTE", `<div class="swatches">${GAME_PALETTE.map((hex) => `<button title="${hex}" data-gpaint="${hex}" style="background:${hex}"></button>`).join("")}</div>` +
+    row("Any colour", `<input type="color" data-gpaint-pick="1" value="#808080">`) + `<p class="note">${target} No slot limit here; swap counts still show in case you print it.</p>`);
+}
+function gamePaint(hex) {
+  const o = curObj(); if (!o) return toast("Select an object first");
+  hex = hex.toUpperCase();
+  if (isMesh(o)) {
+    if (facesOf(o)?.n) return paintFaces(o, hex);
+    const i = Math.min(gslot, o.mesh.colors.length - 1), colors = o.mesh.colors.slice(); colors[i] = hex;
+    o.mesh = { ...o.mesh, colors }; commit(`Colour ${i + 1} is now ${hex}`); return refresh({ props: true });
+  }
+  const l = curLayer(); if (!l) return toast("Pick a layer first");
+  l.color = hex; l.name = nearestFilament(hex).name; commit(`${l.name} layer recoloured`); refresh({ props: true });
+}
+
+// ---------------- tutorial ----------------
+const tour = { id: null, i: 0 };
+function startTour(id = project.mode || "logo") {
+  const P = PRESETS[id]; if (!P) return;
+  showPage(null); closeMenus();
+  tour.id = id; tour.i = 0; $("#tour").hidden = false; tourStep();
+}
+function tourStep() {
+  const P = PRESETS[tour.id], st = P.tutorial[tour.i], box = $("#tour");
+  $("#tour-kicker").textContent = `${P.name} · ${tour.i + 1} of ${P.tutorial.length}`;
+  $("#tour-title").textContent = st.title; $("#tour-text").textContent = st.text;
+  $("#tour-back").disabled = tour.i === 0;
+  $("#tour-next").textContent = tour.i === P.tutorial.length - 1 ? "Done" : "Next";
+  const el = $(st.at), ring = $("#tour-ring"), card = $("#tour-card");
+  const r = el && !el.hidden && el.offsetParent !== null ? el.getBoundingClientRect() : null;
+  if (r && r.width) {
+    ring.hidden = false;
+    Object.assign(ring.style, { left: r.left - 6 + "px", top: r.top - 6 + "px", width: r.width + 12 + "px", height: r.height + 12 + "px" });
+  } else ring.hidden = true;
+  // put the card on the side away from what it points at
+  const H = innerHeight, below = !r || r.top + r.height / 2 < H / 2;
+  card.style.top = below ? Math.min(H - 220, (r ? r.bottom : H * 0.3) + 18) + "px" : "";
+  card.style.bottom = below ? "" : Math.min(H - 220, H - (r ? r.top : H * 0.6) + 18) + "px";
+  box.dataset.id = tour.id;
+}
+function endTour(seen = true) { if (tour.id && seen) store.set("stacklite.tour." + tour.id, true); tour.id = null; $("#tour").hidden = true; }
+$("#tour").addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (b.id === "tour-skip") return endTour();
+  if (b.id === "tour-back") { tour.i = Math.max(0, tour.i - 1); return tourStep(); }
+  if (b.id === "tour-next") { if (tour.i >= PRESETS[tour.id].tutorial.length - 1) return endTour(); tour.i++; return tourStep(); }
+});
+addEventListener("resize", () => { if (tour.id) tourStep(); });
+
+// ---------------- game export ----------------
+function openGameExport() {
+  if (!project.objects.some((o) => o.visible)) return toast("Nothing on the plane to export yet");
+  const units = UNITS[settings.units] ? settings.units : "m";
+  const fmts = [["glb", "GLB", "One file with colours. Unity (glTFast), Godot, Roblox, three.js, Babylon, Blender."], ["gltf", "glTF", "The same as GLB as readable text, one .gltf file."], ["obj", "OBJ + MTL", "Opens almost anywhere; colours ride in the .mtl beside it."], ["fbx", "FBX", "Unity, Unreal and Roblox Studio. ASCII FBX: Blender wants OBJ or GLB instead."], ["3mf", "3MF", "For printing in Bambu Studio, colours on slots."], ["stl", "STL", "One piece, no colours, for printing."]];
+  const body = `<div class="fmt-list">${fmts.map(([k, l, d]) => `<button class="fmt" data-gx="${k}"><b>${l}</b><span>${d}</span></button>`).join("")}</div>` +
+    `<div class="row"><label>Units</label><div class="ctl"><select id="gx-units">${Object.entries(UNITS).map(([k, u]) => `<option value="${k}" ${k === units ? "selected" : ""}>${esc(u.label)}</option>`).join("")}</select></div></div>` +
+    `<p class="note">Y points up in the file, as every engine expects. Each object exports as its own mesh, with one material per colour, placed where it sits on the plane.${insideClaude() ? " Inside Claude, files come zipped." : ""}</p>`;
+  openDlg("Export for games", body);
+}
+function openDlg(title, html) { $("#dlg .dlg-title").textContent = title; $("#dlg .dlg-body").innerHTML = html; $("#dlg").hidden = false; }
+function closeDlg() { if ($("#dlg").hidden) return false; $("#dlg").hidden = true; return true; }
+$("#dlg").addEventListener("click", (e) => {
+  if (e.target.closest("[data-dlg-close]")) return closeDlg();
+  const b = e.target.closest("[data-gx]"); if (!b) return;
+  settings.units = $("#gx-units")?.value || "m"; saveSettings();
+  closeDlg();
+  const what = b.dataset.gx;
+  doExport(what === "3mf" ? "3mf" : what === "stl" ? "stl" : what, { units: settings.units });
+});
+
 const ACTIONS = {
+  "pick-logo"() { startWorkspace("logo"); }, "pick-game"() { startWorkspace("game"); },
+  "mode-logo"() { switchWorkspace("logo"); }, "mode-game"() { switchWorkspace("game"); },
+  "mode-switch"() { const to = isGame() ? "logo" : "game"; if (confirm(`Switch this project to ${PRESETS[to].name}? Its objects stay; the ${to === "game" ? "plate becomes a 2.5 m game plane" : "plane becomes your printer's plate"}.`)) switchWorkspace(to); },
+  tour() { startTour(); }, "tour-logo"() { startTour("logo"); }, "tour-game"() { startTour("game"); },
+  ...Object.fromEntries(STARTER_IDS.map((t) => ["starter-" + t, () => addStarter(t)])),
+  "gen-shuffle"() { const o = curObj(); if (!o?.gen) return; o.gen.seed = ((o.gen.seed | 0) + 1) % 9999; rebuildStarter(o, "Shuffled the shape"); },
+  "gen-reset"() { const o = curObj(); if (!o?.gen) return; o.gen = starterGen(o.gen.type); rebuildStarter(o, "Shape reset"); },
+  "mirror-copy"() {
+    const o = curObj(); if (!o) return;
+    const b = solveObject(o, project.print).bounds; if (!b) return;
+    const c = copyOf(o, o.name + " mirrored");
+    c.mirror = !o.mirror; c.x = r2(o.x + b.w * o.scale + arr.gap); c.y = o.y;
+    project.objects.push(c); sel = { objId: c.id, layerId: null }; expanded.add(c.id);
+    commit("Mirrored copy"); refresh({ props: true });
+  },
+  "make-array"() {
+    const o = curObj(); if (!o) return;
+    const b = solveObject(o, project.print).bounds; if (!b) return;
+    const cols = Math.max(1, Math.min(30, arr.cols | 0)), rows = Math.max(1, Math.min(30, arr.rows | 0));
+    if (cols * rows < 2) return toast("Set more than one column or row");
+    const sx = b.w * o.scale + arr.gap, sy = b.h * o.scale + arr.gap;
+    const c0 = Math.cos((o.rot * Math.PI) / 180), s0 = Math.sin((o.rot * Math.PI) / 180);
+    let made = 0;
+    for (let r = 0; r < rows; r++) for (let q = 0; q < cols; q++) {
+      if (!r && !q) continue;
+      const c = copyOf(o, `${o.name} ${r * cols + q + 1}`);
+      // step along the object's own sides, so a turned tile still lines up
+      c.x = r2(o.x + q * sx * c0 - r * sy * s0); c.y = r2(o.y + q * sx * s0 + r * sy * c0);
+      project.objects.push(c); made++;
+    }
+    commit(`Arrayed ${o.name}: ${made} cop${made === 1 ? "y" : "ies"}`); refresh({ props: true }); checkPlate();
+  },
+  "export-game"() { openGameExport(); },
+  "export-main"() { if (isGame()) openGameExport(); else doExport("3mf"); },
   async new() {
     if (project.objects.length && !settings.autosave && edits && !confirm("Start a new project? This one has changes that aren't saved.")) return;
     await freshProject(); status("New project");
@@ -1164,7 +1418,7 @@ const ACTIONS = {
     const o = curObj(); if (!o) return;
     const copy = deserialize(serialize({ ...project, objects: [o] })).objects[0];
     copy.id = newId("o"); copy.layers.forEach((l) => (l.id = newId("l")));
-    copy.name = o.name + " copy"; copy.x = o.x + 10; copy.y = o.y - 10;
+    copy.name = o.name + " copy"; const dstep = 10 * Math.max(1, project.plate.w / 250); copy.x = o.x + dstep; copy.y = o.y - dstep;
     project.objects.push(copy); sel = { objId: copy.id, layerId: null }; expanded.add(copy.id);
     commit("Duplicated"); refresh({ props: true });
   },
@@ -1586,10 +1840,24 @@ function fitColours(max) {
   }
   return merged;
 }
+/** Put a new item to the right of what's already on the plane, wrapping to a new row. */
+function placeBeside(o, w, d) {
+  const pl = project.plate, gap = Math.max(10, pl.w / 50);
+  const boxes = project.objects.filter((x) => x.visible).map((x) => worldBounds(x, solveObject(x, project.print))).filter(Boolean);
+  if (!boxes.length) { o.x = pl.w / 2; o.y = pl.d / 2; return; }
+  const last = boxes[boxes.length - 1], cy = (last.y0 + last.y1) / 2;
+  const row = boxes.filter((b) => b.y0 <= cy && b.y1 >= cy);
+  const right = Math.max(...row.map((b) => b.x1));
+  if (right + gap + w <= pl.w) { o.x = right + gap + w / 2; o.y = Math.max(d / 2, Math.min(pl.d - d / 2, cy)); return; }
+  const front = Math.min(...row.map((b) => b.y0));
+  if (front - gap - d >= 0) { o.x = gap + w / 2; o.y = front - gap - d / 2; return; }
+  placeNew(o);
+}
 function placeNew(o) {
   const n = project.objects.length;
-  o.x = project.plate.w / 2 + (n % 3) * 12 * (n ? 1 : 0);
-  o.y = project.plate.d / 2 - (n % 3) * 12 * (n ? 1 : 0);
+  const step = 12 * Math.max(1, project.plate.w / 250); // 12 mm on a print plate, 12 cm on the game plane
+  o.x = project.plate.w / 2 + (n % 3) * step * (n ? 1 : 0);
+  o.y = project.plate.d / 2 - (n % 3) * step * (n ? 1 : 0);
 }
 function mergeSimilar(o, tol) {
   let merged = 0;
@@ -1721,14 +1989,14 @@ window.addEventListener("paste", (e) => {
 });
 
 // ---------------- export ----------------
-async function doExport(what) {
+async function doExport(what, opts = {}) {
   try {
-    busy("Building the print files…");
+    busy(/^(obj|glb|gltf|fbx)$/.test(what) ? "Building the game files…" : "Building the print files…");
     await new Promise((r) => setTimeout(r, 30));
-    const res = await exportAs(project, what, (p) => serialize(p, true));
+    const res = await exportAs(project, what, (p) => serialize(p, true), opts);
     busy(null);
     if (res === "saved") toast(what === "project" ? "Project saved" : "Saved");
-    if (plateBad && what !== "project") toast("Saved, but something is off the plate: check before slicing", 4500);
+    if (plateBad && what !== "project" && !isGame()) toast("Saved, but something is off the plate: check before slicing", 4500);
   } catch (err) {
     busy(null);
     if (err && err.code === "declined") return;
@@ -1751,7 +2019,8 @@ $("#zclip-in").addEventListener("input", (e) => {
 // ---------------- keyboard ----------------
 window.addEventListener("keydown", (e) => {
   if (e.target.closest?.("input, textarea, select")) { if (e.key === "Escape") e.target.blur(); return; }
-  if (e.key === "Escape" && closePop()) return;
+  if (e.key === "Escape" && (closeDlg() || closePop())) return;
+  if (e.key === "Escape" && tour.id) return endTour(false);
   if (curPage) { if (e.key === "Escape") ACTIONS["page-back"](); return; }
   const k = e.key.toLowerCase(), mod = e.ctrlKey || e.metaKey;
   const go = (a) => { e.preventDefault(); ACTIONS[a](); };
@@ -1760,7 +2029,7 @@ window.addEventListener("keydown", (e) => {
   if (mod && k === "d") return go("duplicate");
   if (mod && k === "o") return go(e.shiftKey ? "projects" : "open");
   if (mod && k === "s") return go("save-now");
-  if (mod && k === "e") return go("export-3mf");
+  if (mod && k === "e") return go("export-main");
   if (mod && k === "n") return go("new");
   if (mod) return;
   const toolKeys = { w: "select", q: "select", g: "move", r: "rotate", s: "scale", m: "measure" };
@@ -1924,9 +2193,11 @@ const SAMPLE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 207 152
 
 // title-page art
 $$("[data-sample-thumb]").forEach((e) => (e.innerHTML = SAMPLE_SVG.replace('viewBox="0 0 207 152"', 'viewBox="-40 -30 287 212"')));
+$$("[data-ws-blurb]").forEach((e) => (e.textContent = PRESETS[e.dataset.wsBlurb]?.blurb || ""));
 $$("[data-spools]").forEach((e) => (e.innerHTML = FILAMENTS.slice(0, 15).map((f) => `<i style="background:${f.hex}" title="${esc(f.name)}"></i>`).join("")));
 
 // ---------------- start ----------------
+applyMode();
 setTool("select");
 undoStack.push(snapshot());
 refresh({ props: true });

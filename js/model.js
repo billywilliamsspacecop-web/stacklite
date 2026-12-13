@@ -2,10 +2,10 @@
 // optional base plate. solveObject() turns the editable settings into the
 // printable parts (outlines + heights) that the viewport draws and the
 // exporters write. All sizes are millimetres.
-import * as P from "./clip.js?v=20261213d";
-import { nearestFilament, luminance } from "./colors.js?v=20261213d";
-import { solveMesh, meshWorldBounds, packMesh, unpackMesh } from "./mesh.js?v=20261213d";
-import { backArt, BACK_DEFAULTS, backFontVersion } from "./backplate.js?v=20261213d";
+import * as P from "./clip.js?v=20261213e";
+import { nearestFilament, luminance } from "./colors.js?v=20261213e";
+import { solveMesh, meshWorldBounds, packMesh, unpackMesh } from "./mesh.js?v=20261213e";
+import { backArt, BACK_DEFAULTS, backFontVersion } from "./backplate.js?v=20261213e";
 
 export const APP_NAME = "StackLite";
 
@@ -16,6 +16,7 @@ export const PLATES = {
   x1: { label: "Bambu X1 / P1 · 256 mm", w: 256, d: 256, h: 256, bed: 256 },
   big: { label: "Large · 300 mm", w: 300, d: 300, h: 300, bed: 300 },
   custom: { label: "Custom", w: 250, d: 250, h: 250, bed: 250 },
+  game: { label: "Game plane", w: 2500, d: 2500, h: 5000, bed: 2500, game: true },
 };
 
 let uid = Date.now() % 100000;
@@ -292,10 +293,16 @@ export function swapPlan(project, { mode = null, ams = 4 } = {}) {
   }
   const maxZ = parts.reduce((m, p) => Math.max(m, p.z1), 0);
   const layers = [];
+  // sweep up through the layers keeping only the spans that are live, so tall game-size
+  // models (tens of thousands of print layers) stay quick
+  parts.sort((a, b) => a.z0 - b.z0);
+  let live = [], nextPart = 0;
   for (let zb = 0, k = 0; zb < maxZ - 1e-6; k++) {
     const zt = k === 0 ? pr.first : +(zb + pr.layer).toFixed(4);
     const zm = (zb + zt) / 2;
-    const set = new Set(parts.filter((p) => p.z0 < zm && p.z1 > zm).map((p) => p.hex));
+    while (nextPart < parts.length && parts[nextPart].z0 < zm) live.push(parts[nextPart++]);
+    live = live.filter((p) => p.z1 > zm);
+    const set = new Set(live.filter((p) => p.z0 < zm).map((p) => p.hex));
     layers.push({ zb, zt, set });
     zb = zt;
   }

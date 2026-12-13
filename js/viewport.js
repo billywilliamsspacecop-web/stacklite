@@ -4,9 +4,9 @@
 import * as THREE from "../vendor/three.module.min.js";
 import { OrbitControls } from "../vendor/OrbitControls.js";
 import { TransformControls } from "../vendor/TransformControls.js";
-import { partGeometry, toShapes } from "./geometry.js?v=20261213d";
-import { solveObject } from "./model.js?v=20261213d";
-import { displayMesh } from "./mesh.js?v=20261213d";
+import { partGeometry, toShapes } from "./geometry.js?v=20261213e";
+import { solveObject } from "./model.js?v=20261213e";
+import { displayMesh } from "./mesh.js?v=20261213e";
 
 THREE.Object3D.DEFAULT_UP.set(0, 0, 1);
 const SEL = new THREE.Color("#f6c99a");
@@ -91,18 +91,26 @@ export class Viewport {
   setPlate(plate) {
     this.plate = plate;
     const g = this.plateGroup; g.clear();
-    const { w, d } = plate;
+    const { w, d } = plate, big = Math.max(w, d);
     const base = new THREE.Mesh(new THREE.PlaneGeometry(w, d), new THREE.MeshStandardMaterial({ color: 0x262623, roughness: 0.95 }));
-    base.position.set(w / 2, d / 2, -0.02); base.receiveShadow = true; base.userData.plate = true;
+    base.position.set(w / 2, d / 2, -Math.max(0.02, big / 50000)); base.receiveShadow = true; base.userData.plate = true;
     g.add(base);
+    // grid spacing grows with the plate: 10/50 mm on a print bed, 100/500 mm on a 2.5 m game plane
+    const f = plate.grid?.fine || (big > 1200 ? (big > 6000 ? 1000 : 100) : 10), b = plate.grid?.bold || f * 5;
     const fine = [], bold = [];
-    for (let x = 0; x <= w + 1e-6; x += 10) (Math.round(x) % 50 === 0 ? bold : fine).push(x, 0, 0, x, d, 0);
-    for (let y = 0; y <= d + 1e-6; y += 10) (Math.round(y) % 50 === 0 ? bold : fine).push(0, y, 0, w, y, 0);
+    for (let x = 0; x <= w + 1e-6; x += f) (Math.round(x) % b === 0 ? bold : fine).push(x, 0, 0, x, d, 0);
+    for (let y = 0; y <= d + 1e-6; y += f) (Math.round(y) % b === 0 ? bold : fine).push(0, y, 0, w, y, 0);
+    // camera range follows the plate so a big plane neither clips nor flickers
+    const far = Math.max(5000, big * 8), near = Math.max(0.5, big / 2500);
+    this.persp.near = near; this.persp.far = far; this.persp.updateProjectionMatrix();
+    this.ortho.near = -far; this.ortho.far = far; this.ortho.updateProjectionMatrix();
+    this.controls.maxDistance = far * 0.6;
     const lines = (arr, color, op) => { const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.Float32BufferAttribute(arr, 3)); return new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color, transparent: true, opacity: op })); };
     g.add(lines(fine, 0x8f8f81, 0.12), lines(bold, 0x8f8f81, 0.32));
     this.border = lines([0, 0, 0, w, 0, 0, w, 0, 0, w, d, 0, w, d, 0, 0, d, 0, 0, d, 0, 0, 0, 0], 0xe6e6dc, 0.6);
     g.add(this.border);
-    g.add(lines([0, 0, 0.05, Math.min(60, w), 0, 0.05], 0xe0574a, 1), lines([0, 0, 0.05, 0, Math.min(60, d), 0.05], 0x8fc796, 1));
+    const ax = Math.max(60, big * 0.24), az = Math.max(0.05, big / 5000);
+    g.add(lines([0, 0, az, Math.min(ax, w), 0, az], 0xe0574a, 1), lines([0, 0, az, 0, Math.min(ax, d), az], 0x8fc796, 1));
     const vol = lines([0, 0, 0, 0, 0, plate.h, w, 0, 0, w, 0, plate.h, w, d, 0, w, d, plate.h, 0, d, 0, 0, d, plate.h,
       0, 0, plate.h, w, 0, plate.h, w, 0, plate.h, w, d, plate.h, w, d, plate.h, 0, d, plate.h, 0, d, plate.h, 0, 0, plate.h], 0x8f8f81, 0.08);
     vol.visible = !!this.showVolume; this.volLines = vol; g.add(vol);
@@ -499,7 +507,7 @@ export class Viewport {
     if (box.isEmpty()) return Promise.resolve(null);
     const c = box.getCenter(new THREE.Vector3());
     const r = Math.max(8, box.getBoundingSphere(new THREE.Sphere()).radius);
-    const fov = 30, cam = new THREE.PerspectiveCamera(fov, w / h, 1, 5000);
+    const fov = 30, cam = new THREE.PerspectiveCamera(fov, w / h, Math.max(0.5, r / 500), Math.max(5000, r * 8));
     const fit = r / Math.sin(THREE.MathUtils.degToRad(Math.min(fov, fov * (w / h)) / 2));
     cam.up.set(0, 0, 1);
     cam.position.copy(c).addScaledVector(new THREE.Vector3(0.28, -0.62, 0.74).normalize(), fit * 1.02);

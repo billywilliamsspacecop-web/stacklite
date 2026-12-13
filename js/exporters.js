@@ -4,11 +4,12 @@
 // A1 config follow HueLite's writer, which Studio is known to accept.
 import * as THREE from "../vendor/three.module.min.js";
 import { zipSync, strToU8 } from "../vendor/fflate.js";
-import { A1_COMMON, A1_PER_FILAMENT, STUDIO_VERSION } from "./bambu_a1.js?v=20261213d";
-import { partGeometry, weld } from "./geometry.js?v=20261213d";
-import { solveObject, slotsFor, swapPlan, PLATES, APP_NAME } from "./model.js?v=20261213d";
-import { paintCode } from "./mesh.js?v=20261213d";
-import * as P from "./clip.js?v=20261213d";
+import { A1_COMMON, A1_PER_FILAMENT, STUDIO_VERSION } from "./bambu_a1.js?v=20261213e";
+import { partGeometry, weld } from "./geometry.js?v=20261213e";
+import { solveObject, slotsFor, swapPlan, PLATES, APP_NAME } from "./model.js?v=20261213e";
+import { paintCode } from "./mesh.js?v=20261213e";
+import * as P from "./clip.js?v=20261213e";
+import { gameFiles } from "./gameexport.js?v=20261213e";
 
 const NS_CORE = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02";
 const NS_BBL = "http://schemas.bambulab.com/package/2021";
@@ -305,7 +306,7 @@ export async function saveFile(filename, data) {
   }
   // a typed Blob, so a phone browser keeps the .3mf name instead of making it .bin
   const ext = filename.split(".").pop().toLowerCase();
-  const type = { "3mf": "model/3mf", stl: "model/stl", zip: "application/zip", svg: "image/svg+xml", json: "application/json", txt: "text/plain" }[ext] || "application/octet-stream";
+  const type = { "3mf": "model/3mf", stl: "model/stl", zip: "application/zip", svg: "image/svg+xml", json: "application/json", txt: "text/plain", glb: "model/gltf-binary", gltf: "model/gltf+json", obj: "text/plain" }[ext] || "application/octet-stream";
   const blob = data instanceof Blob ? data : new Blob([data], { type });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -314,9 +315,16 @@ export async function saveFile(filename, data) {
   return "saved";
 }
 
-/** What: "3mf" | "stl" | "stl-colors" | "svg" | "bundle" | "project". */
-export async function exportAs(project, what, serializeFn) {
+/** What: "3mf" | "stl" | "stl-colors" | "svg" | "bundle" | "project", or a game file: "obj" | "glb" | "gltf" | "fbx" (opts.units). */
+export async function exportAs(project, what, serializeFn, opts = {}) {
   const base = safeName(project.name);
+  if (["obj", "glb", "gltf", "fbx"].includes(what)) {
+    const files = gameFiles(project, what, opts.units || "m", base);
+    const names = Object.keys(files);
+    // one file goes as it is; OBJ comes with its colours (.mtl), so it travels zipped, as does anything inside Claude
+    if (names.length === 1 && !insideClaude()) return saveFile(names[0], files[names[0]]);
+    return saveFile(`${base}-${what}.zip`, zipSync(files, { level: 0 }));
+  }
   if (what === "project") return saveFile(`${base}.stacklite.json`, serializeFn(project));
   if (what === "svg") return saveFile(`${base}-layers.svg`, makeSvg(project));
   const col = collect(project);

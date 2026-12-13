@@ -4,7 +4,7 @@
 // below (a bevel there would leave a groove).
 import * as THREE from "../vendor/three.module.min.js";
 import { mergeGeometries, mergeVertices } from "../vendor/BufferGeometryUtils.js";
-import * as P from "./clip.js?v=20261213d";
+import * as P from "./clip.js?v=20261213e";
 
 export function toShapes(paths) {
   return P.shapes(paths).map(({ outer, holes }) => {
