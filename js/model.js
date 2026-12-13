@@ -5,7 +5,7 @@
 import * as P from "./clip.js";
 import { nearestFilament, luminance } from "./colors.js";
 import { solveMesh, meshWorldBounds, packMesh, unpackMesh } from "./mesh.js";
-import { backArt, BACK_DEFAULTS } from "./backplate.js";
+import { backArt, BACK_DEFAULTS, backFontVersion } from "./backplate.js";
 
 export const APP_NAME = "StackLite";
 
@@ -87,7 +87,7 @@ const cache = new WeakMap();
  */
 export function solveObject(obj, print) {
   if (obj.kind === "mesh") return solveMesh(obj);
-  const sig = JSON.stringify([obj.mirror, obj.knockout, obj.gap, obj.stackMode, obj.base, obj.back && obj.back.on ? obj.back : 0, print, obj.outerWalls || false, obj.wallW || 0,
+  const sig = JSON.stringify([obj.mirror, obj.knockout, obj.gap, obj.stackMode, obj.base, obj.back && obj.back.on ? [obj.back, obj.back.info ? [obj.name, backFontVersion()] : 0] : 0, print, obj.outerWalls || false, obj.wallW || 0,
     obj.layers.map((l) => [l.id, l.visible, l.h, l.z, l.grow, l.edge, l.edgeSize, l.outline, l.color, l.dx, l.dy, l.rot, l.scale, l._v || 0])]);
   const c = cache.get(obj);
   if (c && c.sig === sig) return c.out;
@@ -135,7 +135,7 @@ export function solveObject(obj, print) {
   const all = P.union(finals.flat());
   const bb = P.bounds(all);
   // base plate
-  let baseTop = 0, backThin = Infinity;
+  let baseTop = 0, backThin = Infinity, backInfo = null;
   if (obj.base.on && bb) {
     const B = obj.base;
     const m = Math.max(0, B.margin);
@@ -160,9 +160,9 @@ export function solveObject(obj, print) {
       // back plate: line art inlaid into the bottom of the base, in its own filament
       const K = obj.back;
       const d = K && K.on ? snap(print.first + Math.max(0, (K.layers | 0) - 1) * print.layer) : 0;
-      const ba = K && K.on && h - d >= print.layer - 1e-6 ? backArt(paths, K) : null;
+      const ba = K && K.on && h - d >= print.layer - 1e-6 ? backArt(paths, K, obj.name) : null;
       const art = ba ? ba.art : [];
-      backThin = ba ? ba.thinnest : Infinity;
+      backThin = ba ? ba.thinnest : Infinity; backInfo = ba ? ba.info : null;
       if (art.length) {
         const under = P.diff(paths, art);
         if (under.length) parts.push({ kind: "base", name: "Base under the art", color: B.color, paths: under, z0: 0, h: d, edge: "none", edgeSize: 0 });
@@ -217,7 +217,7 @@ export function solveObject(obj, print) {
       parts.push({ kind: "layer", layerId: l.id, name: `${l.name} edge`, color: l.color, paths: wall, z0, h: +(top - z0).toFixed(4), edge: "none", edgeSize: 0, wall: true });
     }
   }
-  const out = { parts, bounds: bb, baseTop, backThin };
+  const out = { parts, bounds: bb, baseTop, backThin, backInfo };
   cache.set(obj, { sig, out });
   return out;
 }

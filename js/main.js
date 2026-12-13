@@ -8,7 +8,7 @@ import { readModel, selectFrom, selectColour, selectFacing, growSet, brushPick, 
 import { FILAMENTS, nearestFilament, parsePalette, hexDelta, luminance } from "./colors.js";
 import { fileToImage, imageToLayers, svgToLayers } from "./trace.js";
 import { Viewport } from "./viewport.js";
-import { DESIGNS, GROUPS, designById, drawThumb, thinnestVerdict, BACK_DEFAULTS, WEIGHT_MIN, WEIGHT_MAX, ZOOM_MIN, ZOOM_MAX, SHIFT_MAX } from "./backplate.js";
+import { DESIGNS, GROUPS, designById, drawThumb, thinnestVerdict, BACK_DEFAULTS, loadBackFont, WEIGHT_MIN, WEIGHT_MAX, ZOOM_MIN, ZOOM_MAX, SHIFT_MAX } from "./backplate.js";
 import { exportAs, insideClaude } from "./exporters.js";
 import * as projects from "./projects.js";
 import { FONTS, defaultText, loadFont, layoutText, readFontFile } from "./text.js";
@@ -377,7 +377,7 @@ $("#outliner").addEventListener("click", (e) => {
   sel = { objId: o.id, layerId: row.dataset.layer || null };
   if (row.dataset.layer) ptab = "layer"; else ptab = ptab === "layer" ? "object" : ptab;
   const g = curGroup(); if (g) setFaces(o, g.tris);
-  if (row.dataset.back) ptab = "back";
+  if (row.dataset.back) { sel = { objId: o.id, layerId: null }; refresh({ props: true }); openBackPage(); return; }
   if (row.dataset.base) { ptab = "object"; setTimeout(() => $("#sect-base")?.scrollIntoView({ block: "start" }), 0); }
   expanded.add(o.id);
   refresh({ props: true });
@@ -449,7 +449,7 @@ function objectProps(o) {
         row("Colour", colourCtl("obj.base.color", b.color)) + swatches("obj.base.color") +
         row("", chk("obj.base.loop", b.loop, "Keychain loop")) +
         (b.loop ? row("Hole", num("obj.base.loopD", b.loopD, { step: 0.5, min: 2 })) : "") +
-        `<div class="btns"><button class="btn" data-ptab="back">${o.back?.on ? "Back plate: " + esc(designById(o.back.design)?.name || "on") : "Add a back plate design"}</button></div>` : ""), "sect-base") +
+        `<div class="btns"><button class="btn" data-act="back-page">${o.back?.on ? "Back plate: " + esc(designById(o.back.design)?.name || "on") : "Add a back plate design"}</button></div>` : ""), "sect-base") +
     layerList(o);
 }
 function layerList(o) {
@@ -844,58 +844,52 @@ $("#props").addEventListener("click", (e) => {
 
 // ---------------- back plate ----------------
 // The Print-Brick back-plate designer: pick a line-art design, tune it, and it
-// prints inlaid into the bottom of the base in its own filament.
-const backUI = { group: null };
+// prints inlaid into the bottom of the base in its own filament. It has its own
+// page: a big preview of the back, one card per option, and each card opens a
+// focused pop-up with large controls and a live preview, so it works on a phone.
+const backUI = { group: null, open: null, objId: null, nudge: 1 };
+const backDepth = (K) => { const pr = project.print, snap = snapper(pr); return snap(pr.first + Math.max(0, (K.layers | 0) - 1) * pr.layer); };
+const backable = (o) => o && !isMesh(o);
+/** The object the back page works on: the selected one, or the only one that can take a back. */
+function backObj() {
+  const o = project.objects.find((x) => x.id === backUI.objId);
+  if (backable(o)) return o;
+  const c = curObj(); if (backable(c)) return c;
+  const all = project.objects.filter(backable);
+  return all.length === 1 ? all[0] : null;
+}
+
+// The BACK tab of the properties panel is now a short summary that opens the page.
 function backProps(o) {
   if (!o) return noSel();
   if (isMesh(o)) return sect("BACK PLATE", `<p class="note">Back plate designs go on StackLite's own base plates. Pick an imported logo, text or shape to give it one.</p>`);
-  const K = (o.back ||= { ...BACK_DEFAULTS }), b = o.base, pr = project.print, snap = snapper(pr);
-  const depth = snap(pr.first + Math.max(0, (K.layers | 0) - 1) * pr.layer), baseH = snap(b.height);
-  const tooThin = b.on && baseH - depth < pr.layer - 1e-6;
-  const d = designById(K.design) || DESIGNS[0];
-  const group = backUI.group && GROUPS.includes(backUI.group) ? backUI.group : d ? d.group : GROUPS[0];
-  const list = DESIGNS.filter((x) => x.group === group);
-  const pos = d ? DESIGNS.indexOf(d) : 0;
-  let html = sect("BACK PLATE", `<p class="note">Line art on the underside of the base, printed in the first ${(K.layers | 0) === 2 ? "two layers" : "layer"} in its own colour. Turn the print over left to right and it reads the right way round.</p>` +
-    row("", chk("obj.back.on", K.on, "Put a design on the back")) +
-    (!b.on ? `<p class="note warn">This object has no base plate, so there is nowhere for the art to go.</p><div class="btns"><button class="btn primary" data-back-act="base-on">Add a base plate</button></div>` : "") +
-    (K.on && tooThin ? `<p class="note warn">The base is ${r2(baseH)} mm, too thin to hold ${r2(depth)} mm of art with a layer of base over it.</p><div class="btns"><button class="btn primary" data-back-act="base-thicker">Make the base ${r2(snap(depth + pr.layer))} mm</button></div>` : ""));
-  if (!K.on || !b.on) return html + backGallery(o, K, group, list, d, pos);
-  html += sect("AS SEEN FROM THE BACK", `<canvas id="back-preview" class="back-preview" width="520" height="520"></canvas>` +
-    `<div class="btns"><button class="btn" data-act="view-bottom">Look underneath in 3D</button></div>`);
-  html += backGallery(o, K, group, list, d, pos);
-  const range = (key, label, min, max, step, val, unit) => row(label, `<input type="range" data-back="${key}" min="${min}" max="${max}" step="${step}" value="${val}"><span class="unit" data-back-out="${key}">${val}${unit}</span>`);
-  html += sect("ADJUST", range("weight", "Line weight", WEIGHT_MIN, WEIGHT_MAX, 0.05, K.weight, "×") +
-    range("zoom", "Zoom", ZOOM_MIN, ZOOM_MAX, 0.05, K.zoom, "×") +
-    range("sx", "Shift X, mm", -SHIFT_MAX, SHIFT_MAX, 1, K.sx, "") +
-    range("sy", "Shift Y, mm", -SHIFT_MAX, SHIFT_MAX, 1, K.sy, "") +
-    row("Variation", num("obj.back.seed", K.seed, { step: 1, min: 0 }), "Each number draws the design a little differently") +
-    `<div class="btns"><button class="btn" data-back-act="seed">New variation</button>${K.zoom !== 1 || K.sx || K.sy ? `<button class="btn" data-back-act="reset-view">Reset zoom and shift</button>` : ""}</div>` +
-    (() => {
-      const thin = solveObject(o, pr).backThin, v = thinnestVerdict(thin);
-      return `<p class="note${v.level === "ok" ? "" : " " + v.level}">Thinnest line ${thin < Infinity ? r2(thin) + " mm" : "n/a"}: ${v.text}</p>`;
-    })());
-  const one = { ...project, objects: [o] };
-  const withArt = swapPlan(one), without = swapPlan({ ...project, objects: [{ ...o, back: { ...K, on: false } }] });
-  html += sect("PRINT", row("Colour", colourCtl("obj.back.color", K.color)) + swatches("obj.back.color") +
-    row("Depth", seg("obj.back.layers", K.layers | 0 || 1, [[1, `1 layer · ${r2(pr.first)} mm`], [2, `2 layers · ${r2(snap(pr.first + pr.layer))} mm`]]), "One layer is enough to read; two gives a stronger colour over a dark base") +
-    row("", chk("obj.back.border", K.border, "Border line round the edge")) +
-    row("Edge gap", num("obj.back.edge", K.edge, { step: 0.2, min: 0.4 }), "Keeps the art off the rim, where the first layer spreads") +
-    `<p class="note">The art adds about <b>${Math.max(0, withArt.swaps - without.swaps)}</b> filament swap${withArt.swaps - without.swaps === 1 ? "" : "s"} (${withArt.swaps} in all), all in the first ${(K.layers | 0) === 2 ? "two layers" : "layer"}. Pick a colour already in the print and it uses no extra AMS slot.</p>`);
-  return html;
+  const K = o.back || BACK_DEFAULTS, d = designById(K.design);
+  return sect("BACK PLATE", `<p class="note">Line art on the underside of the base, printed in the first layer in its own colour.</p>` +
+    (K.on && o.base.on ? `<canvas id="back-preview" class="back-preview" width="400" height="400"></canvas><p class="note"><b>${esc(d?.name || "Design")}</b> · ${esc(nearestFilament(K.color).name)}</p>` : `<p class="note">${o.base.on ? "No design on the back yet." : "This object has no base plate yet; the designer can add one."}</p>`) +
+    `<div class="btns"><button class="btn primary big" data-act="back-page">Open the back plate designer</button></div>`);
 }
-function backGallery(o, K, group, list, d, pos) {
-  return sect("DESIGN", row("Theme", `<select data-back-group="1">${GROUPS.map((g) => `<option ${g === group ? "selected" : ""}>${esc(g)}</option>`).join("")}</select>`) +
-    (d ? `<p class="note"><b>${esc(d.name)}</b>${d.note ? ` · ${esc(d.note)}` : ""} <span class="unit">${pos + 1} of ${DESIGNS.length}</span></p>` : "") +
-    `<div class="btns"><button class="btn" data-back-act="prev">◀ Previous</button><button class="btn" data-back-act="next">Next ▶</button></div>` +
-    `<div class="back-gal">${list.map((x) => `<button class="back-tile${x.id === K.design ? " on" : ""}" data-back-design="${esc(x.id)}" title="${esc(x.name)}"><canvas width="96" height="96" data-thumb="${esc(x.id)}"></canvas><span>${esc(x.name)}</span></button>`).join("")}</div>`);
+function paintBack(o) {
+  const cv = $("#back-preview"); if (cv && o && !isMesh(o)) drawBackPreview(cv, o);
+}
+/** The real first layer, seen from underneath (turned over left to right). */
+function drawBackPreview(cv, o) {
+  const parts = solveObject(o, project.print).parts.filter((p) => p.z0 < 1e-6 && (p.kind === "base" || p.kind === "back"));
+  const all = parts.flatMap((p) => p.paths), bb = P.bounds(all);
+  const g = cv.getContext("2d");
+  g.fillStyle = "#121211"; g.fillRect(0, 0, cv.width, cv.height);
+  if (!bb) return;
+  const pad = cv.width * 0.05, k = (cv.width - 2 * pad) / Math.max(bb.w, bb.h), ox = (cv.width - bb.w * k) / 2, oy = (cv.height - bb.h * k) / 2;
+  for (const p of parts) {
+    const path = new Path2D();
+    for (const ring of p.paths) ring.forEach((q, j) => { const u = ox + (bb.x1 - q.X / P.S) * k, v = oy + (bb.y1 - q.Y / P.S) * k; j ? path.lineTo(u, v) : path.moveTo(u, v); });
+    g.fillStyle = p.color; g.fill(path, "evenodd");
+  }
 }
 let thumbJob = 0;
-function paintBack(o) {
-  if (!o || isMesh(o)) return;
+/** Gallery tiles inside root, a few per frame so the page stays responsive. */
+function paintThumbs(root, o) {
   const K = o.back || BACK_DEFAULTS, bg = o.base.color, ink = K.color;
-  // gallery tiles, a few per frame so the panel stays responsive
-  const tiles = $$("#props canvas[data-thumb]"), job = ++thumbJob;
+  const tiles = $$("canvas[data-thumb]", root), job = ++thumbJob;
   let i = 0;
   const step = () => {
     if (job !== thumbJob) return;
@@ -904,46 +898,227 @@ function paintBack(o) {
     if (i < tiles.length) requestAnimationFrame(step);
   };
   requestAnimationFrame(step);
-  // the real first layer, seen from underneath (turned over left to right)
-  const cv = $("#back-preview"); if (!cv) return;
-  const parts = solveObject(o, project.print).parts.filter((p) => p.z0 < 1e-6 && (p.kind === "base" || p.kind === "back"));
-  const all = parts.flatMap((p) => p.paths), bb = P.bounds(all);
-  const g = cv.getContext("2d");
-  g.fillStyle = "#121211"; g.fillRect(0, 0, cv.width, cv.height);
-  if (!bb) return;
-  const k = (cv.width - 24) / Math.max(bb.w, bb.h), ox = (cv.width - bb.w * k) / 2, oy = (cv.height - bb.h * k) / 2;
-  for (const p of parts) {
-    const path = new Path2D();
-    for (const ring of p.paths) ring.forEach((q, j) => { const u = ox + (bb.x1 - q.X / P.S) * k, v = oy + (bb.y1 - q.Y / P.S) * k; j ? path.lineTo(u, v) : path.moveTo(u, v); });
-    g.fillStyle = p.color; g.fill(path, "evenodd");
+}
+
+// ---- the page ----
+const BACK_OPTS = {
+  design: "Design", weight: "Line weight", zoom: "Zoom", shift: "Position", seed: "Variation", color: "Colour", depth: "Depth", edge: "Edge", info: "Print info",
+};
+function backCards(o) {
+  const K = o.back, pr = project.print, d = designById(K.design) || DESIGNS[0];
+  const thin = solveObject(o, pr).backThin, v = thinnestVerdict(thin);
+  const card = (key, value, extra = "") => `<button class="bp-card" data-bp-open="${key}"><span class="bp-k">${BACK_OPTS[key]}</span><span class="bp-v">${value}</span>${extra}</button>`;
+  return card("design", esc(d?.name || "Pick one"), `<canvas class="bp-mini" width="96" height="96" data-thumb="${esc(d?.id || "")}"></canvas><span class="bp-s">${esc(d?.group || "")}</span>`) +
+    card("weight", `${r2(K.weight)}×`, `<span class="bp-s ${v.level}">thinnest ${thin < Infinity ? r2(thin) + " mm" : "n/a"}</span>`) +
+    card("zoom", `${r2(K.zoom)}×`) +
+    card("shift", K.sx || K.sy ? `${r2(K.sx)}, ${r2(K.sy)} mm` : "Centred") +
+    card("seed", `#${K.seed | 0}`) +
+    card("color", `<i class="bp-dot" style="background:${esc(K.color)}"></i>${esc(nearestFilament(K.color).name)}`) +
+    card("depth", (K.layers | 0) === 2 ? `2 layers · ${r2(backDepth(K))} mm` : `1 layer · ${r2(pr.first)} mm`) +
+    card("edge", `${K.border ? "Border" : "No border"} · ${r2(K.edge)} mm gap`) +
+    card("info", K.info ? esc(K.infoTitle || o.name) : "Off", K.info ? `<span class="bp-s${infoNote(o).level ? " " + infoNote(o).level : ""}">${infoNote(o).short}</span>` : `<span class="bp-s">Name, maker and email in a box</span>`);
+}
+/** How the print info box came out on this object. */
+function infoNote(o) {
+  const inf = solveObject(o, project.print).backInfo;
+  if (!o.back?.info) return { short: "", text: "", level: "" };
+  if (!inf) return { short: "Shows once the design is on", text: "The box prints with the back plate, so switch the design on to see it.", level: "" };
+  if (inf.cramped) return { short: "Tight fit, centred", text: "There's no clear corner big enough, so the box sits in the middle at its smallest size. A bigger base gives it room.", level: "warn" };
+  if (inf.small) return { short: "Bottom right, small text", text: "It fits, but the text is near the smallest size a first layer prints cleanly. A bigger base makes it crisper.", level: "warn" };
+  return { short: `Bottom right · ${r2(inf.size[0])} × ${r2(inf.size[1])} mm`, text: "Sits in the bottom-right corner as you look at the back, with the design kept clear of it.", level: "" };
+}
+function renderBackPage({ keepPop = false } = {}) {
+  const page = $("#page-back"); if (page.hidden) return;
+  const o = backObj();
+  const head = $("#bp-obj"), body = $("#bp-body");
+  if (!o) {
+    head.textContent = "";
+    body.innerHTML = `<div class="bp-empty card"><p class="note">${project.objects.length ? "Pick a logo, text or shape on the plate first. 3D models don't take back plates." : "Import a logo or add a shape first, then give it a back plate."}</p><div class="btns"><button class="btn primary" data-act="page-back">Back to the plate</button></div></div>`;
+    return;
   }
+  backUI.objId = o.id;
+  const K = (o.back ||= { ...BACK_DEFAULTS }), b = o.base, pr = project.print, snap = snapper(pr);
+  head.textContent = o.name;
+  $("#bp-on").checked = !!K.on;
+  const depth = backDepth(K), baseH = snap(b.height), tooThin = b.on && baseH - depth < pr.layer - 1e-6;
+  let warn = "";
+  if (!b.on) warn = `<div class="bp-warn"><span>This object has no base plate, so there is nowhere for the art to go.</span><button class="btn primary" data-bp="base-on">Add a base plate</button></div>`;
+  else if (K.on && tooThin) warn = `<div class="bp-warn"><span>The base is ${r2(baseH)} mm, too thin for ${r2(depth)} mm of art with a layer over it.</span><button class="btn primary" data-bp="base-thicker">Make it ${r2(snap(depth + pr.layer))} mm</button></div>`;
+  else if (!K.on) warn = `<div class="bp-warn soft"><span>The design is off. Pick one, or switch it on, to print it on the back.</span><button class="btn primary" data-bp="turn-on">Switch it on</button></div>`;
+  let swaps = "";
+  if (K.on && b.on) {
+    const one = { ...project, objects: [o] };
+    const withArt = swapPlan(one), without = swapPlan({ ...project, objects: [{ ...o, back: { ...K, on: false } }] });
+    const add = Math.max(0, withArt.swaps - without.swaps);
+    swaps = `<p class="note bp-swaps">Adds about <b>${add}</b> filament swap${add === 1 ? "" : "s"} (${withArt.swaps} in all), all in the first ${(K.layers | 0) === 2 ? "two layers" : "layer"}. A colour already in the print needs no extra AMS slot.</p>`;
+  }
+  body.innerHTML = `<div class="bp-stage"><canvas id="bp-preview" width="900" height="900"></canvas><div class="bp-cap">As seen from the back${K.on && b.on ? "" : " (design off)"}</div></div>` +
+    `<div class="bp-side">${warn}<div class="bp-cards">${backCards(o)}</div>${swaps}</div>`;
+  drawBackPreview($("#bp-preview"), o);
+  paintThumbs(body, o);
+  if (backUI.open) refreshPop(o, { keepGallery: keepPop });
 }
-function setBack(o, change, msg) {
+
+// ---- the focused pop-up for one option ----
+const miniStage = `<canvas class="bp-pop-prev" width="420" height="420"></canvas>`;
+const stepper = (key, val, unit, minus = "−", plus = "+") =>
+  `<div class="bp-stepper"><button class="btn big" data-bp-step="${key}" data-dir="-1" aria-label="Less">${minus}</button><output data-bp-out="${key}">${val}${unit}</output><button class="btn big" data-bp-step="${key}" data-dir="1" aria-label="More">${plus}</button></div>`;
+const bigRange = (key, min, max, step, val) => `<input class="bp-range" type="range" data-bp-range="${key}" min="${min}" max="${max}" step="${step}" value="${val}">`;
+function popBody(key, o) {
+  const K = o.back, pr = project.print;
+  if (key === "design") {
+    const d = designById(K.design) || DESIGNS[0];
+    const group = backUI.group && GROUPS.includes(backUI.group) ? backUI.group : d ? d.group : GROUPS[0];
+    const list = DESIGNS.filter((x) => x.group === group), pos = d ? DESIGNS.indexOf(d) : 0;
+    return `<div class="bp-chips">${GROUPS.map((g) => `<button class="bp-chip${g === group ? " on" : ""}" data-bp-group="${esc(g)}">${esc(g)}</button>`).join("")}</div>` +
+      `<div class="bp-pick"><button class="btn big" data-bp="prev" aria-label="Previous design">◀</button><div><b>${esc(d?.name || "")}</b><span class="unit">${pos + 1} of ${DESIGNS.length}</span>${d?.note ? `<p class="note">${esc(d.note)}</p>` : ""}</div><button class="btn big" data-bp="next" aria-label="Next design">▶</button></div>` +
+      `<div class="bp-gal">${list.map((x) => `<button class="bp-tile${x.id === K.design ? " on" : ""}" data-bp-design="${esc(x.id)}"><canvas width="160" height="160" data-thumb="${esc(x.id)}"></canvas><span>${esc(x.name)}</span></button>`).join("")}</div>`;
+  }
+  if (key === "weight") {
+    const thin = solveObject(o, pr).backThin, v = thinnestVerdict(thin);
+    return miniStage + stepper("weight", r2(K.weight), "×") + bigRange("weight", WEIGHT_MIN, WEIGHT_MAX, 0.05, K.weight) +
+      `<p class="note ${v.level === "ok" ? "" : v.level}" data-bp-verdict>Thinnest line ${thin < Infinity ? r2(thin) + " mm" : "n/a"}: ${v.text}</p>`;
+  }
+  if (key === "zoom") return miniStage + stepper("zoom", r2(K.zoom), "×") + bigRange("zoom", ZOOM_MIN, ZOOM_MAX, 0.05, K.zoom) +
+    `<div class="btns"><button class="btn" data-bp="zoom-reset">Back to 1×</button></div>`;
+  if (key === "shift") return miniStage +
+    `<div class="bp-pad"><span></span><button class="btn big" data-bp-nudge="0,1" aria-label="Up">▲</button><span></span><button class="btn big" data-bp-nudge="-1,0" aria-label="Left">◀</button><button class="btn big" data-bp="centre">Centre</button><button class="btn big" data-bp-nudge="1,0" aria-label="Right">▶</button><span></span><button class="btn big" data-bp-nudge="0,-1" aria-label="Down">▼</button><span></span></div>` +
+    `<div class="bp-seg">${[1, 5, 10].map((n) => `<button class="${backUI.nudge === n ? "on" : ""}" data-bp-nudge-size="${n}">${n} mm</button>`).join("")}</div>` +
+    `<label class="bp-lab">Across <output data-bp-out="sx">${r2(K.sx)} mm</output></label>` + bigRange("sx", -SHIFT_MAX, SHIFT_MAX, 1, K.sx) +
+    `<label class="bp-lab">Up and down <output data-bp-out="sy">${r2(K.sy)} mm</output></label>` + bigRange("sy", -SHIFT_MAX, SHIFT_MAX, 1, K.sy);
+  if (key === "seed") return miniStage + stepper("seed", K.seed | 0, "", "◀", "▶") +
+    `<div class="btns"><button class="btn primary big" data-bp="shuffle">Surprise me</button></div><p class="note">Each number draws the design a little differently.</p>`;
+  if (key === "color") {
+    const { slots } = slotsFor(project), used = [...new Set(slots.map((s) => s.hex.toUpperCase()))];
+    const sw = (hex, name) => `<button class="bp-sw${hex.toUpperCase() === K.color.toUpperCase() ? " on" : ""}" data-bp-color="${esc(hex)}" title="${esc(name)}"><i style="background:${esc(hex)}"></i><span>${esc(name)}</span></button>`;
+    return miniStage + (used.length ? `<p class="bp-lab">Already in this print (no extra AMS slot)</p><div class="bp-sws">${used.map((h) => sw(h, nearestFilament(h).name)).join("")}</div>` : "") +
+      `<p class="bp-lab">Bambu PLA Basic</p><div class="bp-sws">${FILAMENTS.map((f) => sw(f.hex, f.name)).join("")}</div>` +
+      `<label class="bp-lab">Any colour <input type="color" data-bp-pick value="${esc(K.color.toLowerCase())}"></label>`;
+  }
+  if (key === "depth") {
+    const opt = (n, title, sub) => `<button class="bp-choice${(K.layers | 0 || 1) === n ? " on" : ""}" data-bp-layers="${n}"><b>${title}</b><span>${sub}</span></button>`;
+    return `<div class="bp-choices">${opt(1, `1 layer · ${r2(pr.first)} mm`, "Enough to read, and the fastest.")}${opt(2, `2 layers · ${r2(snapper(pr)(pr.first + pr.layer))} mm`, "A stronger colour over a dark base, one more swap.")}</div>`;
+  }
+  if (key === "edge") return miniStage +
+    `<button class="bp-toggle${K.border ? " on" : ""}" data-bp="border"><b>Border line round the edge</b><span>${K.border ? "On" : "Off"}</span></button>` +
+    `<p class="bp-lab">Gap from the rim</p>` + stepper("edge", r2(K.edge), " mm") +
+    `<p class="note">Keeps the art off the rim, where the first layer spreads.</p>`;
+  if (key === "info") {
+    const n = infoNote(o), field = (k, label, ph, type = "text") =>
+      `<label class="bp-field"><span>${label}</span><input type="${type}" data-bp-text="${k}" value="${esc(K[k] || "")}" placeholder="${esc(ph)}" autocomplete="off" spellcheck="false"></label>`;
+    return miniStage +
+      `<button class="bp-toggle${K.info ? " on" : ""}" data-bp="info"><b>Info box on the back</b><span>${K.info ? "On: the logo, print name, maker and email in a framed box" : "Off: design only"}</span></button>` +
+      (K.info ? (n.text ? `<p class="note ${n.level}">${n.text}</p>` : "") +
+        field("infoTitle", "Print name", o.name) + field("maker", "Your name", "Leave blank to skip") +
+        field("email", "Email", "Leave blank to skip", "email") + field("brand", "Brand", "Leave blank for the logo only") +
+        `<p class="note">Your name, email and brand are remembered for the next print.</p>` : "");
+  }
+  return "";
+}
+function refreshPop(o, { keepGallery = false } = {}) {
+  const pop = $("#bp-pop"), key = backUI.open; if (!key || pop.hidden) return;
+  const box = $(".bp-pop-body", pop);
+  const scroll = box.scrollTop;
+  if (!keepGallery) { box.innerHTML = popBody(key, o); box.scrollTop = scroll; paintThumbs(box, o); }
+  const mini = $(".bp-pop-prev", box); if (mini) drawBackPreview(mini, o);
+}
+function openPop(key, from) {
+  const o = backObj(); if (!o) return;
+  backUI.open = key;
+  const wrap = $("#bp-pop"), pop = $(".bp-pop", wrap);
+  $(".bp-pop-title", wrap).textContent = BACK_OPTS[key];
+  wrap.hidden = false;
+  refreshPop(o);
+  $(".bp-pop-body", wrap).scrollTop = 0;
+  // grow out of the card that was tapped
+  const r = from?.getBoundingClientRect(), p = pop.getBoundingClientRect();
+  if (r) pop.style.transformOrigin = `${r.left + r.width / 2 - p.left}px ${r.top + r.height / 2 - p.top}px`;
+  from?.classList.add("bp-pulse"); setTimeout(() => from?.classList.remove("bp-pulse"), 400);
+  wrap.classList.remove("closing"); void pop.offsetWidth; wrap.classList.add("open");
+  if (key === "design") setTimeout(() => $(".bp-tile.on", pop)?.scrollIntoView({ block: "center", inline: "nearest" }), 0);
+}
+function closePop() {
+  const wrap = $("#bp-pop"); if (wrap.hidden) return false;
+  backUI.open = null;
+  wrap.classList.remove("open"); wrap.classList.add("closing");
+  setTimeout(() => { if (!backUI.open) { wrap.hidden = true; wrap.classList.remove("closing"); } }, 180);
+  return true;
+}
+
+// ---- changes ----
+function setBack(o, change, msg, opts) {
   o.back = { ...(o.back || BACK_DEFAULTS), ...change };
-  commit(msg); refresh({ props: true });
+  commit(msg); refresh({ props: true }); renderBackPage(opts);
 }
-$("#props").addEventListener("input", (e) => {
-  const el = e.target;
-  if (el.dataset.back) { const out = $(`#props [data-back-out="${el.dataset.back}"]`); if (out) out.textContent = el.value + (el.dataset.back === "sx" || el.dataset.back === "sy" ? "" : "×"); }
+let liveFrame = 0;
+/** While a slider moves: change the value and redraw the previews, keep the undo step for the release. */
+function liveBack(o, change) {
+  Object.assign(o.back, change);
+  for (const [k, v] of Object.entries(change)) { const out = $(`#bp-pop [data-bp-out="${k}"]`); if (out) out.textContent = r2(v) + (k === "sx" || k === "sy" || k === "edge" ? " mm" : k === "seed" ? "" : "×"); }
+  cancelAnimationFrame(liveFrame);
+  liveFrame = requestAnimationFrame(() => {
+    const mini = $("#bp-pop .bp-pop-prev"); if (mini) drawBackPreview(mini, o);
+    const big = $("#bp-preview"); if (big) drawBackPreview(big, o);
+  });
+}
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const STEPS = { weight: [0.1, WEIGHT_MIN, WEIGHT_MAX], zoom: [0.1, ZOOM_MIN, ZOOM_MAX], seed: [1, 0, 9999], edge: [0.2, 0.4, 10] };
+$("#page-back").addEventListener("input", (e) => {
+  const el = e.target, o = backObj(); if (!o) return;
+  if (el.dataset.bpRange) liveBack(o, { [el.dataset.bpRange]: +el.value });
 });
-$("#props").addEventListener("change", (e) => {
-  const el = e.target, o = curObj(); if (!o) return;
-  if (el.dataset.back) setBack(o, { [el.dataset.back]: +el.value }, "Back plate adjusted");
-  if (el.dataset.backGroup) { backUI.group = el.value; const first = DESIGNS.find((x) => x.group === el.value); if (first) setBack(o, { design: first.id }, `Back plate: ${first.name}`); else renderProps(); }
+$("#page-back").addEventListener("change", (e) => {
+  const el = e.target, o = backObj(); if (!o) return;
+  if (el.id === "bp-on") { if (el.checked && !o.base.on) { o.base.on = true; o.base.height = Math.max(o.base.height, 1.6); } setBack(o, { on: el.checked }, el.checked ? "Back plate on" : "Back plate off"); return; }
+  if (el.dataset.bpRange) setBack(o, { [el.dataset.bpRange]: +el.value, on: true }, `Back plate ${BACK_OPTS[backUI.open] || ""}`.trim());
+  if (el.dataset.bpPick != null) setBack(o, { color: el.value.toUpperCase(), on: true }, "Back plate colour");
+  if (el.dataset.bpText) {
+    const k = el.dataset.bpText, v = el.value.trim().slice(0, 60);
+    if (k !== "infoTitle") { settings.backInfo = { ...(settings.backInfo || {}), [k]: v }; saveSettings(); }
+    setBack(o, { [k]: v }, k === "infoTitle" ? "Info box print name" : "Info box details", { keepPop: true });
+    const n = infoNote(o), note = $("#bp-pop .bp-pop-body > .note"); if (note && n.text) { note.textContent = n.text; note.className = "note " + n.level; }
+  }
 });
-$("#props").addEventListener("click", (e) => {
-  const o = curObj(); if (!o || isMesh(o)) return;
-  const t = e.target.closest("[data-back-design]");
-  if (t) { const d = designById(t.dataset.backDesign); setBack(o, { design: t.dataset.backDesign, on: true }, `Back plate: ${d?.name || ""}`); return; }
-  const a = e.target.closest("[data-back-act]"); if (!a) return;
+$("#page-back").addEventListener("click", (e) => {
+  const o = backObj();
+  const t = (sel) => e.target.closest(sel);
+  if (t("[data-bp='close']")) { closePop(); return; }
+  if (!o) return;
   const K = o.back || BACK_DEFAULTS, i = Math.max(0, DESIGNS.findIndex((x) => x.id === K.design));
-  const act = a.dataset.backAct;
-  if (act === "prev" || act === "next") { const d = DESIGNS[(i + (act === "next" ? 1 : -1) + DESIGNS.length) % DESIGNS.length]; backUI.group = d.group; setBack(o, { design: d.id }, `Back plate: ${d.name}`); }
-  else if (act === "seed") setBack(o, { seed: ((K.seed | 0) + 1 + Math.floor(Math.random() * 9998)) % 10000 }, "New back plate variation");
-  else if (act === "reset-view") setBack(o, { zoom: 1, sx: 0, sy: 0 }, "Back plate zoom reset");
-  else if (act === "base-on") { o.base.on = true; o.base.height = Math.max(o.base.height, 1.6); commit("Base plate on"); refresh({ props: true }); }
-  else if (act === "base-thicker") { const pr = project.print, sn = snapper(pr); o.base.height = sn(sn(pr.first + Math.max(0, (K.layers | 0) - 1) * pr.layer) + pr.layer); commit("Base thickened for the back plate"); refresh({ props: true }); }
+  let el;
+  if ((el = t("[data-bp-open]"))) return openPop(el.dataset.bpOpen, el);
+  if ((el = t("[data-bp-design]"))) { const d = designById(el.dataset.bpDesign); return setBack(o, { design: el.dataset.bpDesign, on: true }, `Back plate: ${d?.name || ""}`); }
+  if ((el = t("[data-bp-group]"))) { backUI.group = el.dataset.bpGroup; refreshPop(o); $(".bp-pop-body").scrollTop = 0; return; }
+  if ((el = t("[data-bp-step]"))) {
+    const key = el.dataset.bpStep, [st, lo, hi] = STEPS[key], v = r2(clamp((+K[key] || 0) + st * +el.dataset.dir, lo, hi));
+    return setBack(o, { [key]: key === "seed" ? v | 0 : v, on: true }, `Back plate ${BACK_OPTS[key === "seed" ? "seed" : key] || key}`);
+  }
+  if ((el = t("[data-bp-nudge]"))) {
+    const [dx, dy] = el.dataset.bpNudge.split(",").map(Number), n = backUI.nudge;
+    return setBack(o, { sx: clamp(K.sx + dx * n, -SHIFT_MAX, SHIFT_MAX), sy: clamp(K.sy + dy * n, -SHIFT_MAX, SHIFT_MAX), on: true }, "Back plate moved");
+  }
+  if ((el = t("[data-bp-nudge-size]"))) { backUI.nudge = +el.dataset.bpNudgeSize; refreshPop(o); return; }
+  if ((el = t("[data-bp-color]"))) return setBack(o, { color: el.dataset.bpColor.toUpperCase(), on: true }, `Back plate colour: ${nearestFilament(el.dataset.bpColor).name}`);
+  if ((el = t("[data-bp-layers]"))) return setBack(o, { layers: +el.dataset.bpLayers, on: true }, "Back plate depth");
+  if (!(el = t("[data-bp]"))) return;
+  const act = el.dataset.bp;
+  if (act === "prev" || act === "next") { const d = DESIGNS[(i + (act === "next" ? 1 : -1) + DESIGNS.length) % DESIGNS.length]; backUI.group = d.group; setBack(o, { design: d.id, on: true }, `Back plate: ${d.name}`); setTimeout(() => $("#bp-pop .bp-tile.on")?.scrollIntoView({ block: "nearest", inline: "nearest" }), 0); }
+  else if (act === "shuffle") setBack(o, { seed: ((K.seed | 0) + 1 + Math.floor(Math.random() * 9998)) % 10000, on: true }, "New back plate variation");
+  else if (act === "zoom-reset") setBack(o, { zoom: 1 }, "Back plate zoom reset");
+  else if (act === "centre") setBack(o, { sx: 0, sy: 0 }, "Back plate centred");
+  else if (act === "border") setBack(o, { border: !K.border }, K.border ? "Back plate border off" : "Back plate border on");
+  else if (act === "info") setBack(o, K.info ? { info: false } : { info: true, on: true, ...(settings.backInfo || {}) }, K.info ? "Info box off" : "Info box on");
+  else if (act === "turn-on") setBack(o, { on: true }, "Back plate on");
+  else if (act === "look") { closePop(); showPage(null); sel = { objId: o.id, layerId: null }; refresh({ props: true }); view.setView("bottom"); }
+  else if (act === "base-on") { o.base.on = true; o.base.height = Math.max(o.base.height, 1.6); commit("Base plate on"); refresh({ props: true }); renderBackPage(); }
+  else if (act === "base-thicker") { const pr = project.print, sn = snapper(pr); o.base.height = sn(backDepth(K) + pr.layer); commit("Base thickened for the back plate"); refresh({ props: true }); renderBackPage(); }
 });
+function openBackPage() {
+  const c = curObj();
+  backUI.objId = backable(c) ? c.id : null;
+  backUI.open = null; $("#bp-pop").hidden = true;
+  showPage("back");
+}
 
 // ---------------- actions ----------------
 const ACTIONS = {
@@ -953,6 +1128,7 @@ const ACTIONS = {
   },
   async "new-go"() { await freshProject(); showPage(null); },
   projects() { showPage("projects"); },
+  "back-page"() { openBackPage(); },
   "save-now"() { saveNow({ freshThumb: true }); },
   async "save-copy"() {
     if (!project.objects.length) return toast("Nothing on the plate to save yet");
@@ -973,7 +1149,7 @@ const ACTIONS = {
   title() { showPage("title"); },
   settings() { showPage("settings"); },
   about() { showPage("about"); },
-  "page-back"() { showPage(curPage === "projects" && cameFrom === "title" ? "title" : lastPage === "title" && !project.objects.length ? "title" : null); },
+  "page-back"() { if (curPage === "back") { closePop(); return showPage(null); } showPage(curPage === "projects" && cameFrom === "title" ? "title" : lastPage === "title" && !project.objects.length ? "title" : null); },
   "reset-settings"() { settings = { ...DEFAULTS }; saveSettings(); renderSettings(); toast("Settings reset"); },
   undo, redo,
   duplicate() {
@@ -1137,7 +1313,7 @@ document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-act]");
   if (b && !b.closest("#outliner") && ACTIONS[b.dataset.act]) { closeMenus(); ACTIONS[b.dataset.act](); return; }
   const t = e.target.closest("[data-tool]"); if (t) { setTool(t.dataset.tool); return; }
-  const tab = e.target.closest("[data-tab]"); if (tab) { ptab = tab.dataset.tab; refresh({ props: true }); mobileSheet("props"); return; }
+  const tab = e.target.closest("[data-tab]"); if (tab) { if (tab.dataset.tab === "back") return openBackPage(); ptab = tab.dataset.tab; refresh({ props: true }); mobileSheet("props"); return; }
   const pt = e.target.closest("[data-ptab]"); if (pt) { ptab = pt.dataset.ptab; refresh({ props: true }); return; }
   const sh = e.target.closest(".sheet-tabs [data-sheet]"); if (sh) { mobileSheet(sh.dataset.sheet); return; }
   const mb = e.target.closest(".menu > button");
@@ -1457,7 +1633,7 @@ $("#zclip-in").addEventListener("input", (e) => {
 // ---------------- keyboard ----------------
 window.addEventListener("keydown", (e) => {
   if (e.target.closest?.("input, textarea, select")) { if (e.key === "Escape") e.target.blur(); return; }
-  if (curPage) { if (e.key === "Escape") ACTIONS["page-back"](); return; }
+  if (curPage) { if (e.key === "Escape" && !closePop()) ACTIONS["page-back"](); return; }
   const k = e.key.toLowerCase(), mod = e.ctrlKey || e.metaKey;
   const go = (a) => { e.preventDefault(); ACTIONS[a](); };
   if (mod && k === "z") return go(e.shiftKey ? "redo" : "undo");
@@ -1489,7 +1665,7 @@ window.addEventListener("keydown", (e) => {
 let lastPage = "title", curPage = "title", cameFrom = null;
 function showPage(name) {
   if (name && name !== curPage) cameFrom = curPage;
-  for (const p of ["title", "projects", "settings", "about"]) $("#page-" + p).hidden = p !== name;
+  for (const p of ["title", "projects", "settings", "about", "back"]) $("#page-" + p).hidden = p !== name;
   if (name) lastPage = name === "title" ? "title" : lastPage;
   curPage = name;
   // leaving the plate: bring its card up to date, picture too
@@ -1497,6 +1673,7 @@ function showPage(name) {
   if (name === "title") renderRecent();
   if (name === "projects") renderProjects();
   if (name === "settings") renderSettings();
+  if (name === "back") renderBackPage();
   if (!name) { view.resize(); }
 }
 
@@ -1637,4 +1814,6 @@ undoStack.push(snapshot());
 refresh({ props: true });
 projChip();
 migrateOldAutosave().finally(() => showPage("title"));
+// the info box's font (HueLite's card font); redraw anything that used the stand-in
+loadBackFont().then((ok) => { if (ok && project.objects.some((o) => o.back?.on && o.back?.info)) { refresh({ props: true }); renderBackPage({ keepPop: true }); } });
 window.__stacklite = { get project() { return project; }, get pid() { return pid; }, saveNow, projects, view, ACTIONS, importSvgText, importFile, get fsel() { return fsel; }, mopts, setFaces, curObj };
