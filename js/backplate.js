@@ -7,8 +7,8 @@
 // the base plate, so the plate side shows it when the print is turned over
 // left to right. Lines keep their real widths (they are printable mm): a base
 // bigger than 200 mm scales the design up, so lines only get thicker.
-import * as P from "./clip.js?v=20261213c";
-import { traceLabel, smoothRing } from "./trace.js?v=20261213c";
+import * as P from "./clip.js?v=20261213d";
+import { traceLabel, smoothRing } from "./trace.js?v=20261213d";
 
 const A = globalThis.PBArt;
 const CANVAS_MM = A ? A.W : 200;
@@ -16,11 +16,12 @@ const CANVAS_MM = A ? A.W : 200;
 /** One-ink designs [{id, name, note, group}] in the designer's order. */
 export const DESIGNS = A ? A.designs.filter((d) => !d.multi).map(({ id, name, note, group }) => ({ id, name, note, group })) : [];
 export const GROUPS = [...new Set(DESIGNS.map((d) => d.group))];
-export const WEIGHT_MIN = 0.6, WEIGHT_MAX = 2.2, ZOOM_MIN = 0.5, ZOOM_MAX = 3, SHIFT_MAX = 100;
+export const WEIGHT_MIN = 0.6, WEIGHT_MAX = 2.2, ZOOM_MIN = 0.05, ZOOM_MAX = 3, SHIFT_MAX = 100;
 
 const indexOf = (id) => (A ? A.designs.findIndex((d) => d.id === id) : -1);
 export const designById = (id) => DESIGNS.find((d) => d.id === id) || null;
 
+const THICKEN_TO = 0.6; // mm: the finest back line that comes out of a first layer whole
 export const BACK_DEFAULTS = { on: false, design: DESIGNS[0]?.id || "", seed: 1, weight: 1.2, zoom: 1, sx: 0, sy: 0, color: "#F5F5F0", layers: 1, edge: 1.6, border: true,
   // print info block (HueLite's title block): logo + brand, the print's name, maker, email
   info: false, infoTitle: "", maker: "Bryce Fimreite", email: "printbrick3d@gmail.com", brand: "PRINT-BRICK" };
@@ -39,9 +40,40 @@ export function drawThumb(canvas, id, { seed = 1, weight = 1, ink = "#F5F5F0", b
   const ctx = canvas.getContext("2d");
   if (idx < 0) { ctx.fillStyle = bg; ctx.fillRect(0, 0, canvas.width, canvas.height); return Infinity; }
   ctx.setTransform(canvas.width / CANVAS_MM, 0, 0, canvas.height / CANVAS_MM, 0, 0);
-  const min = A.render(ctx, idx, { seed: seed | 0, ls: weight, ink, bg, step: 1.6, margin: 5, zoom, px: sx, py: sy });
+  const min = renderArt(ctx, idx, { seed: seed | 0, ls: weight, ink, bg, step: 1.6, margin: 5, zoom, px: sx, py: sy });
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   return min;
+}
+
+/**
+ * Draw a design. At 1x and up this is the plain renderer. Zoomed out below 1x the
+ * 200 mm design would leave bare edges, so it is drawn once and laid out as mirrored
+ * copies (each neighbour flipped, so lines run on across the joins) to fill the back.
+ */
+function renderArt(ctx, idx, o) {
+  const z = o.zoom || 1;
+  if (z >= 1) return A.render(ctx, idx, o);
+  const W = CANVAS_MM, M = o.margin == null ? 5 : o.margin, px = o.px || 0, py = o.py || 0;
+  const T = ctx.getTransform(), perUnit = Math.hypot(T.a, T.b) * z; // canvas pixels per design unit
+  const S = Math.max(16, Math.min(2048, Math.ceil(W * perUnit)));
+  const one = document.createElement("canvas"); one.width = one.height = S;
+  const oc = one.getContext("2d");
+  oc.setTransform(S / W, 0, 0, S / W, 0, 0);
+  const min = A.render(oc, idx, { ...o, zoom: 1, px: 0, py: 0, margin: 0, step: Math.min(1.6, (o.step || 0.5) / z) });
+  const quad = document.createElement("canvas"); quad.width = quad.height = S * 2;
+  const qc = quad.getContext("2d");
+  for (const [fx, fy] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
+    qc.setTransform(fx ? -1 : 1, 0, 0, fy ? -1 : 1, fx ? 2 * S : 0, fy ? 2 * S : 0);
+    qc.drawImage(one, 0, 0);
+  }
+  ctx.save();
+  ctx.beginPath(); ctx.rect(M, M, W - 2 * M, W - 2 * M); ctx.clip();
+  ctx.fillStyle = o.bg; ctx.fillRect(0, 0, W, W);
+  ctx.translate(W / 2 + px, W / 2 + py); ctx.scale(z, z); ctx.translate(-W / 2, -W / 2);
+  const u0 = W / 2 + (-W / 2 - px) / z, u1 = W / 2 + (W / 2 - px) / z, v0 = W / 2 + (-W / 2 - py) / z, v1 = W / 2 + (W / 2 - py) / z;
+  for (let i = Math.floor(u0 / (2 * W)); i * 2 * W < u1; i++) for (let j = Math.floor(v0 / (2 * W)); j * 2 * W < v1; j++) ctx.drawImage(quad, i * 2 * W, j * 2 * W, 2 * W, 2 * W);
+  ctx.restore();
+  return min * z;
 }
 
 /** The design as ink coverage on a w x h grid of px-mm pixels, as the back is seen. */
@@ -57,7 +89,15 @@ function designCoverage(id, { w, h, px, widthMm, heightMm, seed, weight, zoom, s
   ctx.fillStyle = "#000"; ctx.fillRect(0, 0, w, h);
   ctx.setTransform(k / px, 0, 0, k / px, ox / px, oy / px);
   const step = Math.min(1.6, Math.max(0.25, (2 * px) / k / Math.max(1, zoom / 1.5)));
-  const min = A.render(ctx, idx, { seed: seed | 0, ls: weight, ink: "#fff", bg: "#000", step, margin: 0, zoom, px: sx, py: sy });
+  const opts = { seed: seed | 0, ls: weight, ink: "#fff", bg: "#000", step, margin: 0, zoom, px: sx, py: sy };
+  let min = renderArt(ctx, idx, opts);
+  // zoomed out, every line shrinks with the design. Widen each by the same amount, so the
+  // finest comes back to 0.6 mm and still prints, without bloating the bold ones.
+  if (zoom < 1 && min * k > 0 && min * k < THICKEN_TO) {
+    ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = "#000"; ctx.fillRect(0, 0, w, h);
+    ctx.setTransform(k / px, 0, 0, k / px, ox / px, oy / px);
+    min = renderArt(ctx, idx, { ...opts, lwAdd: (THICKEN_TO - min * k) / (zoom * k) });
+  }
   const data = ctx.getImageData(0, 0, w, h).data;
   for (let i = 0; i < cov.length; i++) cov[i] = data[i * 4] >= 128 ? 1 : 0;
   return { cov, thinnest: min * k };

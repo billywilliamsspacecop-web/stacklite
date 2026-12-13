@@ -441,7 +441,7 @@
       col(i) { return pal[((i % pal.length) + pal.length) % pal.length]; },
       mix(t) { return mixPal(pal, t); },
       fbm(x, y, oct) { let s = 0, a = 0.5, f = 1, t = 0; for (let i = 0; i < oct; i++) { s += a * nz(x * f, y * f); t += a; a *= 0.5; f *= 2; } return s / t; },
-      lw(w) { const v = w * o.ls; if (v < st.min) st.min = v; return v; },
+      lw(w) { const v = w * o.ls + (o.lwAdd || 0); if (v < st.min) st.min = v; return v; },
     };
     ctx.save();
     ctx.fillStyle = o.bg; ctx.fillRect(0, 0, W, W);

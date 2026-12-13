@@ -1,17 +1,17 @@
 // StackLite app shell: pages, menus, tools, outliner, properties, undo,
 // autosave and the import / export flows. The name lives in APP_NAME only.
-import * as P from "./clip.js?v=20261213c";
+import * as P from "./clip.js?v=20261213d";
 import { APP_NAME, PLATES, newProject, newObject, newLayer, newId, applyStackStyle, solveObject, partStats, worldBounds,
-  slotsFor, serialize, deserialize, touch, snapper, swapPlan, isBands, movedPaths, massScale, isMesh } from "./model.js?v=20261213c";
+  slotsFor, serialize, deserialize, touch, snapper, swapPlan, isBands, movedPaths, massScale, isMesh } from "./model.js?v=20261213d";
 import { readModel, selectFrom, selectColour, selectFacing, growSet, brushPick, attached, averageNormal, rotateGeo, subMesh,
-  compactColours, settle, boxOf, pruneBlobs, liveArrays } from "./mesh.js?v=20261213c";
-import { FILAMENTS, nearestFilament, parsePalette, hexDelta, luminance } from "./colors.js?v=20261213c";
-import { fileToImage, imageToLayers, svgToLayers } from "./trace.js?v=20261213c";
-import { Viewport } from "./viewport.js?v=20261213c";
-import { DESIGNS, GROUPS, designById, drawThumb, thinnestVerdict, BACK_DEFAULTS, loadBackFont, WEIGHT_MIN, WEIGHT_MAX, ZOOM_MIN, ZOOM_MAX, SHIFT_MAX } from "./backplate.js?v=20261213c";
-import { exportAs, insideClaude } from "./exporters.js?v=20261213c";
-import * as projects from "./projects.js?v=20261213c";
-import { FONTS, defaultText, loadFont, layoutText, readFontFile } from "./text.js?v=20261213c";
+  compactColours, settle, boxOf, pruneBlobs, liveArrays } from "./mesh.js?v=20261213d";
+import { FILAMENTS, nearestFilament, parsePalette, hexDelta, luminance } from "./colors.js?v=20261213d";
+import { fileToImage, imageToLayers, svgToLayers } from "./trace.js?v=20261213d";
+import { Viewport } from "./viewport.js?v=20261213d";
+import { DESIGNS, GROUPS, designById, drawThumb, thinnestVerdict, BACK_DEFAULTS, loadBackFont, WEIGHT_MIN, WEIGHT_MAX, ZOOM_MIN, ZOOM_MAX, SHIFT_MAX } from "./backplate.js?v=20261213d";
+import { exportAs, insideClaude } from "./exporters.js?v=20261213d";
+import * as projects from "./projects.js?v=20261213d";
+import { FONTS, defaultText, loadFont, layoutText, readFontFile } from "./text.js?v=20261213d";
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -917,7 +917,7 @@ function backCards(o) {
   const card = (key, value, extra = "") => `<button class="bp-card" data-bp-open="${key}"><span class="bp-k">${BACK_OPTS[key]}</span><span class="bp-v">${value}</span>${extra}</button>`;
   return card("design", esc(d?.name || "Pick one"), `<canvas class="bp-mini" width="96" height="96" data-thumb="${esc(d?.id || "")}"></canvas><span class="bp-s">${esc(d?.group || "")}</span>`) +
     card("weight", `${r2(K.weight)}×`, `<span class="bp-s ${v.level}">thinnest ${thin < Infinity ? r2(thin) + " mm" : "n/a"}</span>`) +
-    card("zoom", `${r2(K.zoom)}×`) +
+    card("zoom", `${zoomLabel(K.zoom)}×`) +
     card("shift", K.sx || K.sy ? `${r2(K.sx)}, ${r2(K.sy)} mm` : "Centred") +
     card("seed", `#${K.seed | 0}`) +
     card("color", `<i class="bp-dot" style="background:${esc(K.color)}"></i>${esc(nearestFilament(K.color).name)}`) +
@@ -986,8 +986,10 @@ function popBody(key, o) {
     return miniStage + stepper("weight", r2(K.weight), "×") + bigRange("weight", WEIGHT_MIN, WEIGHT_MAX, 0.05, K.weight) +
       `<p class="note ${v.level === "ok" ? "" : v.level}" data-bp-verdict>Thinnest line ${thin < Infinity ? r2(thin) + " mm" : "n/a"}: ${v.text}</p>`;
   }
-  if (key === "zoom") return miniStage + stepper("zoom", r2(K.zoom), "×") + bigRange("zoom", ZOOM_MIN, ZOOM_MAX, 0.05, K.zoom) +
-    `<div class="btns"><button class="btn" data-bp="zoom-reset">Back to 1×</button></div>`;
+  if (key === "zoom") return miniStage + stepper("zoom", zoomLabel(K.zoom), "×", "−", "+") +
+    `<input class="bp-range" type="range" data-bp-range="zoom" data-log="1" min="${Math.log(ZOOM_MIN)}" max="${Math.log(ZOOM_MAX)}" step="0.01" value="${Math.log(K.zoom || 1)}">` +
+    `<div class="btns">${[0.1, 0.25, 0.5, 1, 2].map((z) => `<button class="btn${Math.abs((K.zoom || 1) - z) < 1e-3 ? " primary" : ""}" data-bp-zoom="${z}">${z}×</button>`).join("")}</div>` +
+    `<p class="note">Below 1× the design repeats, mirrored, to fill the back. Its finest lines are widened to 0.6 mm so they still print, so busy designs start to fill in below about 0.2×.</p>`;
   if (key === "shift") return miniStage +
     `<div class="bp-pad"><span></span><button class="btn big" data-bp-nudge="0,1" aria-label="Up">▲</button><span></span><button class="btn big" data-bp-nudge="-1,0" aria-label="Left">◀</button><button class="btn big" data-bp="centre">Centre</button><button class="btn big" data-bp-nudge="1,0" aria-label="Right">▶</button><span></span><button class="btn big" data-bp-nudge="0,-1" aria-label="Down">▼</button><span></span></div>` +
     `<div class="bp-seg">${[1, 5, 10].map((n) => `<button class="${backUI.nudge === n ? "on" : ""}" data-bp-nudge-size="${n}">${n} mm</button>`).join("")}</div>` +
@@ -1061,7 +1063,7 @@ let liveFrame = 0;
 /** While a slider moves: change the value and redraw the previews, keep the undo step for the release. */
 function liveBack(o, change) {
   Object.assign(o.back, change);
-  for (const [k, v] of Object.entries(change)) { const out = $(`#bp-pop [data-bp-out="${k}"]`); if (out) out.textContent = r2(v) + (k === "sx" || k === "sy" || k === "edge" ? " mm" : k === "seed" ? "" : "×"); }
+  for (const [k, v] of Object.entries(change)) { const out = $(`#bp-pop [data-bp-out="${k}"]`); if (out) out.textContent = (k === "zoom" ? zoomLabel(v) : r2(v)) + (k === "sx" || k === "sy" || k === "edge" ? " mm" : k === "seed" ? "" : "×"); }
   cancelAnimationFrame(liveFrame);
   liveFrame = requestAnimationFrame(() => {
     const mini = $("#bp-pop .bp-pop-prev"); if (mini) drawBackPreview(mini, o);
@@ -1069,15 +1071,17 @@ function liveBack(o, change) {
   });
 }
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const zoomLabel = (z) => (z < 0.1 ? Math.round(z * 1000) / 1000 : r2(z));
+const rangeVal = (el) => (el.dataset.log ? Math.round(Math.exp(+el.value) * 1000) / 1000 : +el.value);
 const STEPS = { weight: [0.1, WEIGHT_MIN, WEIGHT_MAX], zoom: [0.1, ZOOM_MIN, ZOOM_MAX], seed: [1, 0, 9999], edge: [0.2, 0.4, 10] };
 $("#page-back").addEventListener("input", (e) => {
   const el = e.target, o = backObj(); if (!o) return;
-  if (el.dataset.bpRange) liveBack(o, { [el.dataset.bpRange]: +el.value });
+  if (el.dataset.bpRange) liveBack(o, { [el.dataset.bpRange]: rangeVal(el) });
 });
 $("#page-back").addEventListener("change", (e) => {
   const el = e.target, o = backObj(); if (!o) return;
   if (el.id === "bp-on") { if (el.checked && !o.base.on) { o.base.on = true; o.base.height = Math.max(o.base.height, 1.6); } setBack(o, { on: el.checked }, el.checked ? "Back plate on" : "Back plate off"); return; }
-  if (el.dataset.bpRange) setBack(o, { [el.dataset.bpRange]: +el.value, on: true }, `Back plate ${BACK_OPTS[backUI.open] || ""}`.trim());
+  if (el.dataset.bpRange) setBack(o, { [el.dataset.bpRange]: rangeVal(el), on: true }, `Back plate ${BACK_OPTS[backUI.open] || ""}`.trim());
   if (el.dataset.bpPick != null) setBack(o, { color: el.value.toUpperCase(), on: true }, "Back plate colour");
   if (el.dataset.bpText) {
     const k = el.dataset.bpText, v = el.value.trim().slice(0, 60);
@@ -1097,13 +1101,15 @@ $("#page-back").addEventListener("click", (e) => {
   if ((el = t("[data-bp-design]"))) { const d = designById(el.dataset.bpDesign); return setBack(o, { design: el.dataset.bpDesign, on: true }, `Back plate: ${d?.name || ""}`); }
   if ((el = t("[data-bp-group]"))) { backUI.group = el.dataset.bpGroup; refreshPop(o); $(".bp-pop-body").scrollTop = 0; return; }
   if ((el = t("[data-bp-step]"))) {
-    const key = el.dataset.bpStep, [st, lo, hi] = STEPS[key], v = r2(clamp((+K[key] || 0) + st * +el.dataset.dir, lo, hi));
+    const key = el.dataset.bpStep, [st, lo, hi] = STEPS[key];
+    const v = key === "zoom" ? Math.round(clamp((+K.zoom || 1) * (+el.dataset.dir > 0 ? 1.25 : 0.8), lo, hi) * 1000) / 1000 : r2(clamp((+K[key] || 0) + st * +el.dataset.dir, lo, hi));
     return setBack(o, { [key]: key === "seed" ? v | 0 : v, on: true }, `Back plate ${BACK_OPTS[key === "seed" ? "seed" : key] || key}`);
   }
   if ((el = t("[data-bp-nudge]"))) {
     const [dx, dy] = el.dataset.bpNudge.split(",").map(Number), n = backUI.nudge;
     return setBack(o, { sx: clamp(K.sx + dx * n, -SHIFT_MAX, SHIFT_MAX), sy: clamp(K.sy + dy * n, -SHIFT_MAX, SHIFT_MAX), on: true }, "Back plate moved");
   }
+  if ((el = t("[data-bp-zoom]"))) return setBack(o, { zoom: +el.dataset.bpZoom, on: true }, `Back plate zoom ${el.dataset.bpZoom}×`);
   if ((el = t("[data-bp-nudge-size]"))) { backUI.nudge = +el.dataset.bpNudgeSize; refreshPop(o); return; }
   if ((el = t("[data-bp-color]"))) return setBack(o, { color: el.dataset.bpColor.toUpperCase(), on: true }, `Back plate colour: ${nearestFilament(el.dataset.bpColor).name}`);
   if ((el = t("[data-bp-layers]"))) return setBack(o, { layers: +el.dataset.bpLayers, on: true }, "Back plate depth");
