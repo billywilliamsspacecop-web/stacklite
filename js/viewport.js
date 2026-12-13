@@ -4,9 +4,9 @@
 import * as THREE from "../vendor/three.module.min.js";
 import { OrbitControls } from "../vendor/OrbitControls.js";
 import { TransformControls } from "../vendor/TransformControls.js";
-import { partGeometry, toShapes } from "./geometry.js?v=20261213b";
-import { solveObject } from "./model.js?v=20261213b";
-import { displayMesh } from "./mesh.js?v=20261213b";
+import { partGeometry, toShapes } from "./geometry.js?v=20261213c";
+import { solveObject } from "./model.js?v=20261213c";
+import { displayMesh } from "./mesh.js?v=20261213c";
 
 THREE.Object3D.DEFAULT_UP.set(0, 0, 1);
 const SEL = new THREE.Color("#f6c99a");
@@ -421,11 +421,21 @@ export class Viewport {
     const r = Math.max(size.x, size.y, size.z * 2, 20) * 0.75;
     const dir = this.camera.position.clone().sub(this.controls.target).normalize();
     if (!isFinite(dir.x) || dir.lengthSq() < 0.5) dir.set(-0.55, -1, 0.85).normalize();
-    const dist = r / Math.tan(THREE.MathUtils.degToRad(this.persp.fov / 2)) * 1.05;
+    // fit the narrower side of the view, so a tall, thin view (panel open beside it) still shows everything
+    const hr = this.host.getBoundingClientRect(), aspect = hr.width > 10 && hr.height > 10 ? hr.width / hr.height : 1, k = Math.min(1, aspect);
+    const dist = r / (Math.tan(THREE.MathUtils.degToRad(this.persp.fov / 2)) * k) * 1.05;
     this.controls.target.copy(c);
     this.camera.position.copy(c).add(dir.multiplyScalar(dist));
-    this._orthoSpan = r * 2.3; this.ortho.zoom = 1; this.resize();
+    this._orthoSpan = r * 2.3 / k; this.ortho.zoom = 1; this.resize();
     this.controls.update(); this.dirty();
+  }
+  saveCam() { return { pos: this.camera.position.clone(), target: this.controls.target.clone(), span: this._orthoSpan, zoom: this.camera.zoom }; }
+  restoreCam(c) {
+    if (!c) return;
+    this.camera.position.copy(c.pos); this.controls.target.copy(c.target); this.camera.up.set(0, 0, 1);
+    if (c.span) this._orthoSpan = c.span;
+    if (this.camera.isOrthographicCamera) this.camera.zoom = c.zoom || 1;
+    this.resize(); this.controls.update(); this.dirty();
   }
   frameSelection() {
     const it = this.items.get(this.sel?.objId);

@@ -1,17 +1,17 @@
 // StackLite app shell: pages, menus, tools, outliner, properties, undo,
 // autosave and the import / export flows. The name lives in APP_NAME only.
-import * as P from "./clip.js?v=20261213b";
+import * as P from "./clip.js?v=20261213c";
 import { APP_NAME, PLATES, newProject, newObject, newLayer, newId, applyStackStyle, solveObject, partStats, worldBounds,
-  slotsFor, serialize, deserialize, touch, snapper, swapPlan, isBands, movedPaths, massScale, isMesh } from "./model.js?v=20261213b";
+  slotsFor, serialize, deserialize, touch, snapper, swapPlan, isBands, movedPaths, massScale, isMesh } from "./model.js?v=20261213c";
 import { readModel, selectFrom, selectColour, selectFacing, growSet, brushPick, attached, averageNormal, rotateGeo, subMesh,
-  compactColours, settle, boxOf, pruneBlobs, liveArrays } from "./mesh.js?v=20261213b";
-import { FILAMENTS, nearestFilament, parsePalette, hexDelta, luminance } from "./colors.js?v=20261213b";
-import { fileToImage, imageToLayers, svgToLayers } from "./trace.js?v=20261213b";
-import { Viewport } from "./viewport.js?v=20261213b";
-import { DESIGNS, GROUPS, designById, drawThumb, thinnestVerdict, BACK_DEFAULTS, loadBackFont, WEIGHT_MIN, WEIGHT_MAX, ZOOM_MIN, ZOOM_MAX, SHIFT_MAX } from "./backplate.js?v=20261213b";
-import { exportAs, insideClaude } from "./exporters.js?v=20261213b";
-import * as projects from "./projects.js?v=20261213b";
-import { FONTS, defaultText, loadFont, layoutText, readFontFile } from "./text.js?v=20261213b";
+  compactColours, settle, boxOf, pruneBlobs, liveArrays } from "./mesh.js?v=20261213c";
+import { FILAMENTS, nearestFilament, parsePalette, hexDelta, luminance } from "./colors.js?v=20261213c";
+import { fileToImage, imageToLayers, svgToLayers } from "./trace.js?v=20261213c";
+import { Viewport } from "./viewport.js?v=20261213c";
+import { DESIGNS, GROUPS, designById, drawThumb, thinnestVerdict, BACK_DEFAULTS, loadBackFont, WEIGHT_MIN, WEIGHT_MAX, ZOOM_MIN, ZOOM_MAX, SHIFT_MAX } from "./backplate.js?v=20261213c";
+import { exportAs, insideClaude } from "./exporters.js?v=20261213c";
+import * as projects from "./projects.js?v=20261213c";
+import { FONTS, defaultText, loadFont, layoutText, readFontFile } from "./text.js?v=20261213c";
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -52,6 +52,12 @@ let sel = { objId: null, layerId: null };
 let ptab = "object";
 let tool = "select";
 let expanded = new Set();
+// right-hand panel: which section shows and how much of the screen it takes (closed / dock / wide / full)
+const PANEL_SECS = ["outliner", "props", "back"], PANEL_SIZES = ["closed", "dock", "wide", "full"];
+const panel = { sec: "props", size: "dock", w: 0, h: 0, ...store.get("stacklite.panel", {}) };
+if (!PANEL_SECS.includes(panel.sec) || panel.sec === "back") panel.sec = "props";
+if (!PANEL_SIZES.includes(panel.size) || panel.size === "full") panel.size = "dock";
+let panelLast = panel.size === "closed" ? "dock" : panel.size, savedCam = null, reframeTimer = 0;
 const undoStack = [], redoStack = [];
 const curObj = () => project.objects.find((o) => o.id === sel.objId) || null;
 const curLayer = () => { const o = curObj(); return o ? o.layers.find((l) => l.id === sel.layerId) || null : null; };
@@ -287,6 +293,7 @@ function refresh({ props = false } = {}) {
   stats();
   $$("#tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === (ptab === "layer" ? "object" : ptab)));
   $$("#ptabs button").forEach((b) => b.classList.toggle("on", b.dataset.ptab === ptab));
+  syncRail();
 }
 function hud() {
   const pl = project.plate;
@@ -928,12 +935,12 @@ function infoNote(o) {
   return { short: `Bottom right · ${r2(inf.size[0])} × ${r2(inf.size[1])} mm`, text: "Sits in the bottom-right corner as you look at the back, with the design kept clear of it.", level: "" };
 }
 function renderBackPage({ keepPop = false } = {}) {
-  const page = $("#page-back"); if (page.hidden) return;
+  if (!backShown()) return;
   const o = backObj();
   const head = $("#bp-obj"), body = $("#bp-body");
   if (!o) {
     head.textContent = "";
-    body.innerHTML = `<div class="bp-empty card"><p class="note">${project.objects.length ? "Pick a logo, text or shape on the plate first. 3D models don't take back plates." : "Import a logo or add a shape first, then give it a back plate."}</p><div class="btns"><button class="btn primary" data-act="page-back">Back to the plate</button></div></div>`;
+    body.innerHTML = `<div class="bp-empty card"><p class="note">${project.objects.length ? "Pick a logo, text or shape on the plate first. 3D models don't take back plates." : "Import a logo or add a shape first, then give it a back plate."}</p><div class="btns"><button class="btn primary" data-act="side-close">Show the plate</button></div></div>`;
     return;
   }
   backUI.objId = o.id;
@@ -1109,16 +1116,11 @@ $("#page-back").addEventListener("click", (e) => {
   else if (act === "border") setBack(o, { border: !K.border }, K.border ? "Back plate border off" : "Back plate border on");
   else if (act === "info") setBack(o, K.info ? { info: false } : { info: true, on: true, ...(settings.backInfo || {}) }, K.info ? "Info box off" : "Info box on");
   else if (act === "turn-on") setBack(o, { on: true }, "Back plate on");
-  else if (act === "look") { closePop(); showPage(null); sel = { objId: o.id, layerId: null }; refresh({ props: true }); view.setView("bottom"); }
+  else if (act === "look") { closePop(); sel = { objId: o.id, layerId: null }; refresh({ props: true }); if (panel.size === "full") setPanelSize("wide"); view.setView("bottom"); reframe(); }
   else if (act === "base-on") { o.base.on = true; o.base.height = Math.max(o.base.height, 1.6); commit("Base plate on"); refresh({ props: true }); renderBackPage(); }
   else if (act === "base-thicker") { const pr = project.print, sn = snapper(pr); o.base.height = sn(backDepth(K) + pr.layer); commit("Base thickened for the back plate"); refresh({ props: true }); renderBackPage(); }
 });
-function openBackPage() {
-  const c = curObj();
-  backUI.objId = backable(c) ? c.id : null;
-  backUI.open = null; $("#bp-pop").hidden = true;
-  showPage("back");
-}
+function openBackPage() { openSection("back"); }
 
 // ---------------- actions ----------------
 const ACTIONS = {
@@ -1149,7 +1151,7 @@ const ACTIONS = {
   title() { showPage("title"); },
   settings() { showPage("settings"); },
   about() { showPage("about"); },
-  "page-back"() { if (curPage === "back") { closePop(); return showPage(null); } showPage(curPage === "projects" && cameFrom === "title" ? "title" : lastPage === "title" && !project.objects.length ? "title" : null); },
+  "page-back"() { showPage(curPage === "projects" && cameFrom === "title" ? "title" : lastPage === "title" && !project.objects.length ? "title" : null); },
   "reset-settings"() { settings = { ...DEFAULTS }; saveSettings(); renderSettings(); toast("Settings reset"); },
   undo, redo,
   duplicate() {
@@ -1305,7 +1307,10 @@ const ACTIONS = {
   "load-palette"() { pickFile("#palette-in"); },
   "palette-from-layers"() { const o = curObj(); if (!o) return; importOpts().palette = o.layers.map((l) => l.color); renderProps(); },
   "reload-colors"() { reloadColors(); },
-  "sheet-min"() { $("#side").classList.toggle("min"); view.resize(); },
+  "side-close"() { setPanelSize("closed"); },
+  "side-smaller"() { setPanelSize(PANEL_SIZES[Math.max(0, PANEL_SIZES.indexOf(panel.size) - 1)]); },
+  "side-bigger"() { setPanelSize(PANEL_SIZES[Math.min(3, PANEL_SIZES.indexOf(panel.size) + 1)]); },
+  "side-full"() { setPanelSize(panel.size === "full" ? (panelLast !== "full" ? panelLast : "dock") : "full"); },
   "export-3mf"() { doExport("3mf"); }, "export-stl"() { doExport("stl"); }, "export-stl-colors"() { doExport("stl-colors"); },
   "export-svg"() { doExport("svg"); }, "export-bundle"() { doExport("bundle"); }, "save-project"() { doExport("project"); },
 };
@@ -1313,9 +1318,9 @@ document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-act]");
   if (b && !b.closest("#outliner") && ACTIONS[b.dataset.act]) { closeMenus(); ACTIONS[b.dataset.act](); return; }
   const t = e.target.closest("[data-tool]"); if (t) { setTool(t.dataset.tool); return; }
-  const tab = e.target.closest("[data-tab]"); if (tab) { if (tab.dataset.tab === "back") return openBackPage(); ptab = tab.dataset.tab; refresh({ props: true }); mobileSheet("props"); return; }
-  const pt = e.target.closest("[data-ptab]"); if (pt) { ptab = pt.dataset.ptab; refresh({ props: true }); return; }
-  const sh = e.target.closest(".sheet-tabs [data-sheet]"); if (sh) { mobileSheet(sh.dataset.sheet); return; }
+  const tab = e.target.closest("[data-tab]"); if (tab) { openSection(tab.dataset.tab); return; }
+  const pt = e.target.closest("[data-ptab]"); if (pt) { openSection(pt.dataset.ptab); return; }
+  const rs = e.target.closest("#rail [data-sec]"); if (rs) { openSection(rs.dataset.sec, { toggle: true }); return; }
   const mb = e.target.closest(".menu > button");
   if (mb) { const m = mb.parentElement; const open = m.classList.contains("open"); closeMenus(); if (!open) m.classList.add("open"); return; }
   if (!e.target.closest(".menu")) closeMenus();
@@ -1323,7 +1328,114 @@ document.addEventListener("click", (e) => {
 $$(".menu > button").forEach((b) => b.addEventListener("pointerenter", () => { if ($(".menu.open") && !b.parentElement.classList.contains("open")) { closeMenus(); b.parentElement.classList.add("open"); } }));
 function closeMenus() { $$(".menu.open").forEach((m) => m.classList.remove("open")); }
 function openMenu(name) { closeMenus(); $(`.menu[data-menu="${name}"]`)?.classList.add("open"); }
-function mobileSheet(which) { const s = $("#side"); s.dataset.sheet = which; s.classList.remove("min"); $$(".sheet-tabs [data-sheet]").forEach((b) => b.classList.toggle("on", b.dataset.sheet === which)); }
+// picking in the outliner on a small screen jumps to that thing's settings
+function mobileSheet(which) { if (which === "props" && panel.sec === "outliner" && !$("#app").classList.contains("big")) openSection(ptab); }
+
+// ---------------- right rail and side panel ----------------
+// The rail on the right opens one section at a time. The open section can sit beside the
+// model, take most of the screen, or all of it; the model reframes itself to the space left.
+const SEC_TITLE = { model: "Model", outliner: "Outliner", object: "Object", layer: "Layer", colors: "Colours", print: "Print", back: "Back plate" };
+const portraitPanel = () => matchMedia("(max-width: 599px) and (orientation: portrait)").matches;
+const railKey = () => panel.size === "closed" ? "model" : panel.sec === "props" ? ptab : panel.sec;
+const backShown = () => panel.sec === "back" && panel.size !== "closed";
+function syncRail() {
+  const k = railKey();
+  $$("#rail [data-sec]").forEach((b) => { const on = b.dataset.sec === k; b.classList.toggle("on", on); b.setAttribute("aria-pressed", on); });
+  const t = $("#side-title"); if (t) t.textContent = SEC_TITLE[panel.sec === "props" ? ptab : panel.sec] || "";
+  const full = $("#side [data-act=side-full]"); if (full) { full.classList.toggle("on", panel.size === "full"); full.title = panel.size === "full" ? "Show the model again" : "Fill the screen (hides the model for now)"; }
+  const big = $("#side [data-act=side-bigger]"); if (big) big.disabled = panel.size === "full";
+}
+function panelLayout() {
+  const app = $("#app"), W = app.clientWidth, H = app.clientHeight;
+  app.classList.toggle("big", W >= 1100 && H >= 640);
+  app.dataset.side = panel.size;
+  $("#side").dataset.sec = panel.sec;
+  const rail = $("#rail").offsetWidth || 52;
+  if (panel.size === "closed") { app.style.setProperty("--side-h", "0px"); app.style.setProperty("--side-w", "0px"); }
+  else if (portraitPanel()) {
+    const avail = H - 64, lo = Math.min(180, avail * 0.4), hi = Math.max(lo, avail - 140);
+    const dock = clamp(panel.h || Math.round(avail * 0.48), lo, hi);
+    app.style.setProperty("--side-h", Math.round(panel.size === "wide" ? Math.max(dock, avail * 0.72) : dock) + "px");
+  } else {
+    const avail = W - 44 - rail, lo = Math.min(260, avail * 0.4), hi = Math.max(lo, avail - 180);
+    const dock = clamp(panel.w || (W >= 1100 ? 360 : Math.round(avail * 0.5)), lo, hi);
+    app.style.setProperty("--side-w", Math.round(panel.size === "wide" ? Math.max(dock, avail * 0.7) : dock) + "px");
+  }
+  syncRail();
+}
+/** After the panel moves, fit the model (or the plate) into what's left of the view. */
+function reframe(delay = 260) {
+  clearTimeout(reframeTimer);
+  reframeTimer = setTimeout(() => { view.resize(); if (panel.size === "full" || curPage) return; curObj() ? view.frameSelection() : view.frame(); }, delay);
+}
+function savePanel() { store.set("stacklite.panel", { sec: panel.sec === "back" ? "props" : panel.sec, size: panel.size, w: panel.w, h: panel.h }); }
+function setPanelSize(size) {
+  if (size === panel.size) return;
+  panel.size = size;
+  if (size !== "closed") panelLast = size;
+  panelLayout(); reframe(); savePanel();
+  if (backShown()) renderBackPage({ keepPop: true });
+}
+/** Open a section from the rail: model, outliner, object, layer, colors, print or back. */
+function openSection(key, { toggle = false } = {}) {
+  if (key === "model") return setPanelSize(panel.size === "closed" ? panelLast : "closed");
+  if (toggle && key === railKey()) return setPanelSize("closed");
+  const prev = panel.sec, wasClosed = panel.size === "closed";
+  if (key === "outliner" || key === "back") panel.sec = key;
+  else { panel.sec = "props"; ptab = key; }
+  // the back plate is drawn on the underside: turn the model over while it's open, and put the view back after
+  if (panel.sec === "back" && prev !== "back") { savedCam = view.saveCam(); view.setView("bottom"); }
+  else if (prev === "back" && panel.sec !== "back" && savedCam) { view.restoreCam(savedCam); savedCam = null; }
+  if (wasClosed) { panel.size = panelLast || "dock"; }
+  panelLayout();
+  if (panel.sec === "props") renderProps();
+  if (panel.sec === "back") {
+    const c = curObj();
+    if (!backUI.objId || !project.objects.some((o) => o.id === backUI.objId) || backable(c)) backUI.objId = backable(c) ? c.id : null;
+    backUI.open = null; $("#bp-pop").hidden = true;
+    renderBackPage();
+  }
+  if (wasClosed || panel.sec === "back" || prev === "back") reframe();
+  savePanel();
+}
+// drag the panel's edge to size it; let go near the edge to hide it
+{
+  const grip = $("#side-grip");
+  let drag = null;
+  grip.addEventListener("pointerdown", (e) => {
+    e.preventDefault(); grip.setPointerCapture(e.pointerId);
+    const r = $("#app").getBoundingClientRect(), side = $("#side").getBoundingClientRect();
+    drag = { portrait: portraitPanel(), r, side, size: panel.size };
+    $("#app").classList.add("dragging");
+  });
+  grip.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    if (drag.size !== "dock") { panel.size = "dock"; panelLast = "dock"; drag.size = "dock"; $("#app").dataset.side = "dock"; }
+    if (drag.portrait) { panel.h = Math.round(drag.side.bottom - e.clientY); $("#app").style.setProperty("--side-h", Math.max(60, panel.h) + "px"); }
+    else { panel.w = Math.round(drag.side.right - e.clientX); $("#app").style.setProperty("--side-w", Math.max(60, panel.w) + "px"); }
+    syncRail();
+  });
+  const end = () => {
+    if (!drag) return;
+    const small = drag.portrait ? panel.h < 120 : panel.w < 170;
+    $("#app").classList.remove("dragging"); drag = null;
+    if (small) { panel.w = panel.h = 0; panel.size = "closed"; }
+    panelLayout(); reframe(60); savePanel();
+    if (backShown()) renderBackPage({ keepPop: true });
+  };
+  grip.addEventListener("pointerup", end); grip.addEventListener("pointercancel", end);
+  grip.addEventListener("dblclick", () => setPanelSize(panel.size === "wide" ? "dock" : "wide"));
+}
+// the back plate page lays itself out for the room the panel gives it
+new ResizeObserver(([en]) => {
+  const pg = $("#page-back"), { width: w, height: h } = en.contentRect;
+  if (!w || !h) return;
+  const row = w >= 700 && w / h >= 1.05;
+  pg.classList.toggle("row", row);
+  pg.style.setProperty("--bp-prev", Math.round(row ? Math.min(w - 440, h - 96) : Math.min(w - 32, h * 0.52, 620)) + "px");
+}).observe($("#page-back"));
+window.addEventListener("resize", () => panelLayout());
+panelLayout();
 
 function setTool(t) {
   if (t === "brush" && !isMesh(curObj())) { toast("Select a 3D model first, then brush over it to pick faces"); t = "select"; }
@@ -1633,7 +1745,8 @@ $("#zclip-in").addEventListener("input", (e) => {
 // ---------------- keyboard ----------------
 window.addEventListener("keydown", (e) => {
   if (e.target.closest?.("input, textarea, select")) { if (e.key === "Escape") e.target.blur(); return; }
-  if (curPage) { if (e.key === "Escape" && !closePop()) ACTIONS["page-back"](); return; }
+  if (e.key === "Escape" && closePop()) return;
+  if (curPage) { if (e.key === "Escape") ACTIONS["page-back"](); return; }
   const k = e.key.toLowerCase(), mod = e.ctrlKey || e.metaKey;
   const go = (a) => { e.preventDefault(); ACTIONS[a](); };
   if (mod && k === "z") return go(e.shiftKey ? "redo" : "undo");
@@ -1665,7 +1778,7 @@ window.addEventListener("keydown", (e) => {
 let lastPage = "title", curPage = "title", cameFrom = null;
 function showPage(name) {
   if (name && name !== curPage) cameFrom = curPage;
-  for (const p of ["title", "projects", "settings", "about", "back"]) $("#page-" + p).hidden = p !== name;
+  for (const p of ["title", "projects", "settings", "about"]) $("#page-" + p).hidden = p !== name;
   if (name) lastPage = name === "title" ? "title" : lastPage;
   curPage = name;
   // leaving the plate: bring its card up to date, picture too
@@ -1673,7 +1786,6 @@ function showPage(name) {
   if (name === "title") renderRecent();
   if (name === "projects") renderProjects();
   if (name === "settings") renderSettings();
-  if (name === "back") renderBackPage();
   if (!name) { view.resize(); }
 }
 

@@ -2,7 +2,7 @@
 // font outlines from opentype.js, so letters stay crisp at any size. The
 // parser is loaded the first time text is used. Built-in fonts are OFL
 // licensed (vendor/fonts/OFL.txt); people can also load their own TTF/OTF/WOFF.
-import * as P from "./clip.js?v=20261213b";
+import * as P from "./clip.js?v=20261213c";
 
 export const FONTS = [
   { id: "archivo", label: "Archivo Black (bold)", file: "vendor/fonts/archivo-black.woff" },

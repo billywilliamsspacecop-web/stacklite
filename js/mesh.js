@@ -7,7 +7,7 @@
 // paint it, move it as a part, split it off or delete it. Heavy models are
 // drawn from a lighter preview; export always uses every triangle.
 import { unzipSync, strFromU8 } from "../vendor/fflate.js";
-import { nearestFilament } from "./colors.js?v=20261213b";
+import { nearestFilament } from "./colors.js?v=20261213c";
 
 // ---------------- small hash table on three int32 keys ----------------
 class Hash3 {
